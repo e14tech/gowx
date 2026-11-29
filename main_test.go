@@ -34,6 +34,103 @@ func TestNormalizeZIP(t *testing.T) {
 	}
 }
 
+func TestParseArgs(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		zip    string
+		hourly bool
+		err    string
+	}{
+		{
+			name:   "zip then hourly",
+			args:   []string{"51501", "-hourly"},
+			zip:    "51501",
+			hourly: true,
+		},
+		{
+			name:   "hourly then zip",
+			args:   []string{"-hourly", "51501"},
+			zip:    "51501",
+			hourly: true,
+		},
+		{
+			name:   "zip flag and hourly",
+			args:   []string{"-zip", "51501", "-hourly"},
+			zip:    "51501",
+			hourly: true,
+		},
+		{
+			name: "two positional zips",
+			args: []string{"51501", "50583"},
+			err:  "too many arguments",
+		},
+		{
+			name: "zip flag and positional zip",
+			args: []string{"-zip", "51501", "50583"},
+			err:  "pass the ZIP with -zip or as an argument, not both",
+		},
+		{
+			name: "no arguments",
+		},
+		{
+			name:   "hourly only",
+			args:   []string{"-hourly"},
+			hourly: true,
+		},
+		{
+			name: "bool flag with an explicit value after the zip",
+			args: []string{"51501", "-hourly=false"},
+			zip:  "51501",
+		},
+		{
+			name:   "terminator then a flag-like argument",
+			args:   []string{"--", "-hourly"},
+			zip:    "-hourly",
+			hourly: false,
+		},
+		{
+			name:   "flag, terminator, then zip",
+			args:   []string{"-hourly", "--", "51501"},
+			zip:    "51501",
+			hourly: true,
+		},
+		{
+			name: "zip, terminator, then a flag",
+			args: []string{"51501", "--", "-hourly"},
+			err:  "too many arguments",
+		},
+		{
+			name: "double dash as a zip value is not the terminator",
+			args: []string{"-zip", "--", "51501"},
+			err:  "pass the ZIP with -zip or as an argument, not both",
+		},
+		{
+			name:   "equals form and long flag names",
+			args:   []string{"--zip=51501", "--hourly"},
+			zip:    "51501",
+			hourly: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseArgs(tc.args)
+			if tc.err != "" {
+				if err == nil || err.Error() != tc.err {
+					t.Fatalf("error = %v; want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseArgs() error = %v", err)
+			}
+			if cfg.zip != tc.zip || cfg.hourly != tc.hourly {
+				t.Fatalf("got zip=%q hourly=%v; want zip=%q hourly=%v", cfg.zip, cfg.hourly, tc.zip, tc.hourly)
+			}
+		})
+	}
+}
+
 func TestReadZIP(t *testing.T) {
 	got, err := readZIP(strings.NewReader("  50583 \n"))
 	if err != nil || got != "50583" {

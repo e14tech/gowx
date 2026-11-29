@@ -10,9 +10,12 @@ From this directory:
 go run . 50583
 go run . -zip 50583
 go run . -hourly 50583
+go run . 50583 -hourly
 ```
 
 With no ZIP, gowx asks for one. Press Ctrl-C to cancel a request that is still running.
+
+Flags can come before or after the ZIP, so `50583 -hourly` and `-hourly 50583` do the same thing. `--` stops flag parsing; anything after it is a plain argument.
 
 `-hourly` prints the hourly forecast instead of the daily summary. It is off by default. Each hour is one line: time, temperature, wind, and the short forecast. The hourly feed usually leaves `name` blank, so gowx labels the row with the start time (`Thu 11 AM`).
 
