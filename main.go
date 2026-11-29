@@ -35,8 +35,8 @@ func main() {
 	}
 }
 
-// writeFailure reports a problem. -json prints {"error":"..."} on stdout
-// and does not add the gowx: prefix. Text mode keeps that prefix on stderr.
+// writeFailure reports a problem. -json prints a structured error object on
+// stdout and does not add the gowx: prefix. Text mode keeps that prefix on stderr.
 func writeFailure(jsonMode bool, err error, stdout, stderr io.Writer) {
 	if jsonMode {
 		writeJSONError(stdout, err)
@@ -101,14 +101,14 @@ func parseArgs(args []string) (config, error) {
 	positionals = append(positionals, afterTerminator...)
 
 	// Keep the flags on the config even when the ZIP is wrong, so -json
-	// can print {"error":"..."} instead of the text-mode line.
+	// can print a structured error instead of the text-mode line.
 	cfg := config{hourly: *hourly, json: *asJSON}
 	if *zipFlag != "" && len(positionals) > 0 {
 		cfg.zip = *zipFlag
-		return cfg, errors.New("pass the ZIP with -zip or as an argument, not both")
+		return cfg, opErr(errInvalidArgs, "", joinInput(*zipFlag, positionals), "pass the ZIP with -zip or as an argument, not both", nil)
 	}
 	if len(positionals) > 1 {
-		return cfg, errors.New("too many arguments")
+		return cfg, opErr(errInvalidArgs, "", strings.Join(positionals, " "), "too many arguments", nil)
 	}
 	cfg.zip = *zipFlag
 	if cfg.zip == "" && len(positionals) == 1 {
@@ -187,7 +187,7 @@ func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) err
 	if zip == "" {
 		// A tool calling -json cannot answer a prompt. Missing ZIP is an error.
 		if cfg.json {
-			return errors.New("ZIP is required")
+			return opErr(errMissingZIP, "", "", "ZIP is required", nil)
 		}
 		fmt.Fprint(os.Stderr, "Enter a US ZIP code: ")
 		zip, err = readZIP(stdin)
@@ -207,11 +207,11 @@ func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) err
 
 	lat, lon, display, err := svc.geocode(ctx, zip)
 	if err != nil {
-		return err
+		return withInput(zip, err)
 	}
 	meta, err := svc.points(ctx, lat, lon)
 	if err != nil {
-		return err
+		return withInput(zip, err)
 	}
 	name := meta.name
 	if name == "" {
@@ -225,18 +225,18 @@ func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) err
 	forecastURL := meta.forecast
 	if cfg.hourly {
 		if meta.hourly == "" {
-			return fmt.Errorf("points %s,%s: response missing hourly forecast URL", lat, lon)
+			return opErr(errNWSPointsFailed, serviceNWS, zip, fmt.Sprintf("points %s,%s: response missing hourly forecast URL", lat, lon), nil)
 		}
 		forecastURL = meta.hourly
 		mode = "hourly"
 	}
 	periods, err := svc.forecast(ctx, forecastURL)
 	if err != nil {
-		return err
+		return withInput(zip, err)
 	}
 	alerts, err := svc.alerts(ctx, lat, lon)
 	if err != nil {
-		return err
+		return withInput(zip, err)
 	}
 
 	rep := Report{
@@ -260,12 +260,12 @@ func normalizeZIP(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if len(s) == 10 && s[5] == '-' {
 		if !digits(s[:5]) || !digits(s[6:]) {
-			return "", fmt.Errorf("ZIP must be 5 digits (or ZIP+4), got %q", s)
+			return "", invalidZIP(s)
 		}
 		return s[:5], nil
 	}
 	if len(s) != 5 || !digits(s) {
-		return "", fmt.Errorf("ZIP must be 5 digits (or ZIP+4), got %q", s)
+		return "", invalidZIP(s)
 	}
 	return s, nil
 }
@@ -283,9 +283,13 @@ func readZIP(r io.Reader) (string, error) {
 	sc := bufio.NewScanner(r)
 	if !sc.Scan() {
 		if err := sc.Err(); err != nil {
-			return "", fmt.Errorf("read ZIP: %w", err)
+			return "", opErr(errMissingZIP, "", "", fmt.Sprintf("read ZIP: %s", err.Error()), err)
 		}
-		return "", errors.New("no ZIP entered")
+		return "", opErr(errMissingZIP, "", "", "no ZIP entered", nil)
 	}
 	return strings.TrimSpace(sc.Text()), nil
+}
+
+func invalidZIP(s string) error {
+	return opErr(errInvalidZIP, "", s, fmt.Sprintf("ZIP must be 5 digits (or ZIP+4), got %q", s), nil)
 }

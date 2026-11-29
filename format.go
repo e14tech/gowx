@@ -42,13 +42,6 @@ func writeJSON(w io.Writer, rep Report) error {
 	return json.NewEncoder(w).Encode(rep)
 }
 
-// writeJSONError writes {"error":"..."} for a failure in -json mode.
-func writeJSONError(w io.Writer, err error) {
-	_ = json.NewEncoder(w).Encode(struct {
-		Error string `json:"error"`
-	}{Error: err.Error()})
-}
-
 // writeDaily prints the current period in full, then up to 7 compact days.
 // The first period is "today": a daytime high, or tonight's low when the
 // forecast starts after dark. The compact lines still pair each daytime

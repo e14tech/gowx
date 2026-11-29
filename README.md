@@ -21,11 +21,23 @@ Flags can come before or after the ZIP, so `50583 -hourly` and `-hourly 50583` d
 
 `-hourly` prints the hourly forecast instead of the daily summary. It is off by default. Each hour is one line: time, temperature, wind, and the short forecast. The hourly feed usually leaves `name` blank, so gowx labels the row with the start time (`Thu 11 AM`).
 
-`-json` prints that same forecast as one JSON object on stdout. `50583 -json` and `-json -hourly 50583` both work. With `-json`, gowx does not ask for a ZIP. A missing ZIP, or any other failure, is a single object on stdout and exit code 1:
+`-json` prints that same forecast as one JSON object on stdout. `50583 -json` and `-json -hourly 50583` both work. With `-json`, gowx does not ask for a ZIP. A missing ZIP, or any other failure, is one object on stdout and exit code 1. Text mode is unchanged: it still asks for a ZIP, and its errors still go to stderr as `gowx: ...`.
+
+The error object has a stable `code` a chatbot can branch on, the full `message`, a short `hint` to relay, and `retryable`. `input` is the ZIP that was given, when there is one. `httpStatus` and `service` (`nominatim` or `nws`) appear only when an upstream call failed. Timeouts, HTTP 429, and HTTP 5xx set `retryable` to true.
 
 ```json
-{"error":"ZIP is required"}
+{
+  "error": {
+    "code": "invalid_zip",
+    "message": "ZIP must be 5 digits (or ZIP+4), got \"abcde\"",
+    "hint": "Ask for a 5-digit US ZIP code.",
+    "retryable": false,
+    "input": "abcde"
+  }
+}
 ```
+
+Codes: `invalid_args`, `invalid_zip`, `missing_zip`, `geocode_not_found`, `geocode_failed`, `nws_points_failed`, `nws_forecast_failed`, `nws_alerts_failed`, `timeout`, `canceled`, `internal`.
 
 The object uses one Go struct for both views. Text is printed from the struct. JSON field names come from the struct tags:
 

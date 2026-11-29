@@ -88,24 +88,25 @@ func TestReportJSONRoundTrip(t *testing.T) {
 }
 
 func TestJSONError(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	writeFailure(true, errors.New("ZIP is required"), &stdout, &stderr)
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr = %q", stderr.String())
+	err := opErr(errMissingZIP, "", "", "ZIP is required", nil)
+	info, raw := decodeJSONError(t, err)
+	if info.Code != codeMissingZIP || info.Message != "ZIP is required" || info.Retryable {
+		t.Fatalf("info = %+v", info)
 	}
-	var got struct {
-		Error string `json:"error"`
+	if info.Hint != "Ask for a 5-digit US ZIP code." {
+		t.Fatalf("hint = %q", info.Hint)
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
-		t.Fatal(err)
+	if _, ok := raw["httpStatus"]; ok {
+		t.Fatalf("missing ZIP should omit httpStatus: %v", raw)
 	}
-	if got.Error != "ZIP is required" {
-		t.Fatalf("error = %q\n%s", got.Error, stdout.String())
+	if _, ok := raw["service"]; ok || raw["input"] != nil {
+		t.Fatalf("missing ZIP should omit service and input: %v", raw)
 	}
 
-	stdout.Reset()
-	stderr.Reset()
-	writeFailure(false, errors.New("too many arguments"), &stdout, &stderr)
+	// Text mode still prints the plain sentence on stderr.
+	_, argErr := parseArgs([]string{"51501", "50583"})
+	var stdout, stderr bytes.Buffer
+	writeFailure(false, argErr, &stdout, &stderr)
 	if stdout.Len() != 0 || stderr.String() != "gowx: too many arguments\n" {
 		t.Fatalf("stdout %q stderr %q", stdout.String(), stderr.String())
 	}
@@ -134,14 +135,9 @@ func TestRunJSONMissingZIP(t *testing.T) {
 
 	var stderr bytes.Buffer
 	writeFailure(true, err, &stdout, &stderr)
-	var got struct {
-		Error string `json:"error"`
-	}
-	if decErr := json.Unmarshal(stdout.Bytes(), &got); decErr != nil {
-		t.Fatal(decErr)
-	}
-	if got.Error != "ZIP is required" || stderr.Len() != 0 {
-		t.Fatalf("stdout %q stderr %q", stdout.String(), stderr.String())
+	info, _ := decodeJSONError(t, err)
+	if info.Code != codeMissingZIP || info.Message != "ZIP is required" || stderr.Len() != 0 {
+		t.Fatalf("info = %+v stderr %q", info, stderr.String())
 	}
 }
 
@@ -271,17 +267,15 @@ func TestRunJSONFetchError(t *testing.T) {
 		t.Fatalf("wrote a report on failure: %s", stdout.String())
 	}
 	writeFailure(true, err, &stdout, &stderr)
-	var got struct {
-		Error string `json:"error"`
+	info, raw := decodeJSONError(t, err)
+	if info.Code != codeGeocodeFailed || info.Service != serviceNominatim || info.HTTPStatus != 404 || info.Retryable || info.Input != "50583" {
+		t.Fatalf("info = %+v", info)
 	}
-	if decErr := json.Unmarshal(stdout.Bytes(), &got); decErr != nil {
-		t.Fatal(decErr)
+	if !strings.Contains(info.Message, "404") || stderr.Len() != 0 {
+		t.Fatalf("message %q stderr %q", info.Message, stderr.String())
 	}
-	if got.Error == "" || stderr.Len() != 0 {
-		t.Fatalf("stdout %q stderr %q", stdout.String(), stderr.String())
-	}
-	if !strings.Contains(got.Error, "404") {
-		t.Fatalf("error = %q", got.Error)
+	if raw["httpStatus"] == nil || raw["service"] == nil {
+		t.Fatalf("status and service should be present: %v", raw)
 	}
 }
 

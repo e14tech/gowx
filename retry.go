@@ -95,12 +95,15 @@ func (s *service) getJSON(ctx context.Context, rawURL string, nws bool, dest any
 			continue
 		}
 
-		if resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet(body))
-			continue
-		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("GET %s: HTTP %d: %s", rawURL, resp.StatusCode, snippet(body))
+			// statusError keeps the status on the chain so -json can report
+			// it with errors.As. The text matches the old HTTP %d message.
+			se := &statusError{status: resp.StatusCode, body: snippet(body)}
+			if resp.StatusCode >= 500 {
+				lastErr = se
+				continue
+			}
+			return fmt.Errorf("GET %s: %w", rawURL, se)
 		}
 		if err := json.Unmarshal(body, dest); err != nil {
 			return fmt.Errorf("decode %s: %w", rawURL, err)
