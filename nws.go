@@ -8,24 +8,30 @@ import (
 )
 
 // period is one block of an NWS forecast (a daytime high or a nighttime low).
-// The json tags are the field names in the response.
+// The json tags are the field names in the NWS response and in -json output.
 // Hourly periods usually leave Name empty and put the clock time in StartTime.
+// detailedForecast is left out of the JSON when NWS did not send one.
 type period struct {
-	Name             string `json:"name"`
-	StartTime        string `json:"startTime"`
+	Name             string `json:"name,omitempty"`
+	StartTime        string `json:"startTime,omitempty"`
 	Temperature      int    `json:"temperature"`
 	TemperatureUnit  string `json:"temperatureUnit"`
 	WindSpeed        string `json:"windSpeed"`
 	WindDirection    string `json:"windDirection"`
 	ShortForecast    string `json:"shortForecast"`
-	DetailedForecast string `json:"detailedForecast"`
+	DetailedForecast string `json:"detailedForecast,omitempty"`
 	IsDaytime        bool   `json:"isDaytime"`
 }
 
+// alert is one active NWS alert. The json tags are the response names
+// and the -json output names. description and ends are omitted when
+// the alert does not include them.
 type alert struct {
-	Event    string `json:"event"`
-	Headline string `json:"headline"`
-	Severity string `json:"severity"`
+	Event       string `json:"event"`
+	Headline    string `json:"headline,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	Description string `json:"description,omitempty"`
+	Ends        string `json:"ends,omitempty"`
 }
 
 // daySummary is one line of the compact list: the daytime high and the
@@ -80,10 +86,10 @@ func (s *service) points(ctx context.Context, lat, lon string) (pointMeta, error
 	raw := strings.TrimRight(s.nws, "/") + "/points/" + lat + "," + lon
 	var resp pointsResponse
 	if err := s.getJSON(ctx, raw, true, &resp); err != nil {
-		return pointMeta{}, fmt.Errorf("points %s,%s: %w", lat, lon, err)
+		return pointMeta{}, opErr(errNWSPointsFailed, serviceNWS, "", fmt.Sprintf("points %s,%s: %s", lat, lon, err.Error()), err)
 	}
 	if resp.Properties.Forecast == "" {
-		return pointMeta{}, fmt.Errorf("points %s,%s: response missing forecast URL", lat, lon)
+		return pointMeta{}, opErr(errNWSPointsFailed, serviceNWS, "", fmt.Sprintf("points %s,%s: response missing forecast URL", lat, lon), nil)
 	}
 	city := resp.Properties.RelativeLocation.Properties.City
 	state := resp.Properties.RelativeLocation.Properties.State
@@ -104,7 +110,7 @@ func (s *service) forecast(ctx context.Context, forecastURL string) ([]period, e
 	// /points already returned the full forecast URL. Request it as-is.
 	var resp forecastResponse
 	if err := s.getJSON(ctx, forecastURL, true, &resp); err != nil {
-		return nil, fmt.Errorf("forecast: %w", err)
+		return nil, opErr(errNWSForecastFailed, serviceNWS, "", fmt.Sprintf("forecast: %s", err.Error()), err)
 	}
 	return resp.Properties.Periods, nil
 }
@@ -112,7 +118,7 @@ func (s *service) forecast(ctx context.Context, forecastURL string) ([]period, e
 func (s *service) alerts(ctx context.Context, lat, lon string) ([]alert, error) {
 	u, err := url.Parse(strings.TrimRight(s.nws, "/") + "/alerts/active")
 	if err != nil {
-		return nil, fmt.Errorf("alerts url: %w", err)
+		return nil, opErr(errNWSAlertsFailed, serviceNWS, "", fmt.Sprintf("alerts url: %s", err.Error()), err)
 	}
 	q := u.Query()
 	q.Set("point", lat+","+lon)
@@ -120,7 +126,7 @@ func (s *service) alerts(ctx context.Context, lat, lon string) ([]alert, error) 
 
 	var resp alertsResponse
 	if err := s.getJSON(ctx, u.String(), true, &resp); err != nil {
-		return nil, fmt.Errorf("alerts: %w", err)
+		return nil, opErr(errNWSAlertsFailed, serviceNWS, "", fmt.Sprintf("alerts: %s", err.Error()), err)
 	}
 	out := make([]alert, 0, len(resp.Features))
 	for _, f := range resp.Features {

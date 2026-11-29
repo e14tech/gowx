@@ -29,7 +29,7 @@ func (s *service) geocode(ctx context.Context, zip string) (lat, lon, name strin
 	// Values.Encode escapes the space for us.
 	u, err := url.Parse(strings.TrimRight(s.nominatim, "/") + "/search")
 	if err != nil {
-		return "", "", "", fmt.Errorf("nominatim url: %w", err)
+		return "", "", "", opErr(errGeocodeFailed, serviceNominatim, zip, fmt.Sprintf("nominatim url: %s", err.Error()), err)
 	}
 	q := u.Query()
 	q.Set("postalcode", zip)
@@ -41,19 +41,19 @@ func (s *service) geocode(ctx context.Context, zip string) (lat, lon, name strin
 	// a two-element [lat, lon] array. A slice is the matching Go type.
 	var places []nominatimPlace
 	if err := s.getJSON(ctx, u.String(), false, &places); err != nil {
-		return "", "", "", fmt.Errorf("geocode %s: %w", zip, err)
+		return "", "", "", opErr(errGeocodeFailed, serviceNominatim, zip, fmt.Sprintf("geocode %s: %s", zip, err.Error()), err)
 	}
 	if len(places) == 0 {
-		return "", "", "", fmt.Errorf("no location for ZIP %s", zip)
+		return "", "", "", opErr(errGeocodeNotFound, serviceNominatim, zip, fmt.Sprintf("no location for ZIP %s", zip), nil)
 	}
 	// Nominatim orders hits with the best match first.
 	lat, err = round4(places[0].Lat)
 	if err != nil {
-		return "", "", "", fmt.Errorf("geocode %s: %w", zip, err)
+		return "", "", "", opErr(errGeocodeFailed, serviceNominatim, zip, fmt.Sprintf("geocode %s: %s", zip, err.Error()), err)
 	}
 	lon, err = round4(places[0].Lon)
 	if err != nil {
-		return "", "", "", fmt.Errorf("geocode %s: %w", zip, err)
+		return "", "", "", opErr(errGeocodeFailed, serviceNominatim, zip, fmt.Sprintf("geocode %s: %s", zip, err.Error()), err)
 	}
 	return lat, lon, strings.TrimSpace(places[0].DisplayName), nil
 }

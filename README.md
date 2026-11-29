@@ -11,6 +11,8 @@ go run . 50583
 go run . -zip 50583
 go run . -hourly 50583
 go run . 50583 -hourly
+go run . -json 50583
+go run . 50583 -json
 ```
 
 With no ZIP, gowx asks for one. Press Ctrl-C to cancel a request that is still running.
@@ -18,6 +20,59 @@ With no ZIP, gowx asks for one. Press Ctrl-C to cancel a request that is still r
 Flags can come before or after the ZIP, so `50583 -hourly` and `-hourly 50583` do the same thing. `--` stops flag parsing; anything after it is a plain argument.
 
 `-hourly` prints the hourly forecast instead of the daily summary. It is off by default. Each hour is one line: time, temperature, wind, and the short forecast. The hourly feed usually leaves `name` blank, so gowx labels the row with the start time (`Thu 11 AM`).
+
+`-json` prints that same forecast as one JSON object on stdout. `50583 -json` and `-json -hourly 50583` both work. With `-json`, gowx does not ask for a ZIP. A missing ZIP, or any other failure, is one object on stdout and exit code 1. Text mode is unchanged: it still asks for a ZIP, and its errors still go to stderr as `gowx: ...`.
+
+The error object has a stable `code` a chatbot can branch on, the full `message`, a short `hint` to relay, and `retryable`. `input` is the ZIP that was given, when there is one. `httpStatus` and `service` (`nominatim` or `nws`) appear only when an upstream call failed. Timeouts, HTTP 429, and HTTP 5xx set `retryable` to true.
+
+```json
+{
+  "error": {
+    "code": "invalid_zip",
+    "message": "ZIP must be 5 digits (or ZIP+4), got \"abcde\"",
+    "hint": "Ask for a 5-digit US ZIP code.",
+    "retryable": false,
+    "input": "abcde"
+  }
+}
+```
+
+Codes: `invalid_args`, `invalid_zip`, `missing_zip`, `geocode_not_found`, `geocode_failed`, `nws_points_failed`, `nws_forecast_failed`, `nws_alerts_failed`, `timeout`, `canceled`, `internal`.
+
+The object uses one Go struct for both views. Text is printed from the struct. JSON field names come from the struct tags:
+
+```json
+{
+  "location": "Sac City, IA",
+  "lat": "42.4171",
+  "lon": "-94.9960",
+  "mode": "daily",
+  "periods": [
+    {
+      "name": "Today",
+      "startTime": "2026-11-19T06:00:00-06:00",
+      "temperature": 64,
+      "temperatureUnit": "F",
+      "windSpeed": "2 to 10 mph",
+      "windDirection": "SW",
+      "shortForecast": "Sunny",
+      "detailedForecast": "Sunny. High near 64.",
+      "isDaytime": true
+    }
+  ],
+  "alerts": [
+    {
+      "event": "Frost Advisory",
+      "headline": "Frost Advisory until Friday morning",
+      "severity": "Minor",
+      "description": "Frost is expected.",
+      "ends": "2026-11-20T08:00:00-06:00"
+    }
+  ]
+}
+```
+
+`mode` is `daily` or `hourly`. A period includes the name, start time, temperature, wind, and the short forecast. `detailedForecast` is included only when NWS sent one. `isDaytime` is there because JSON encodes the same period value the text view prints. An alert includes `description` and `ends` when those are present. Empty `name` or `startTime` values are left out.
 
 ## Output
 

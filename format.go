@@ -1,30 +1,45 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 )
 
-type report struct {
-	name    string
-	lat     string
-	lon     string
-	periods []period
-	alerts  []alert
-	hourly  bool
+// Report is one forecast. The text view and -json both use this value.
+// The json tags are the field names in the JSON object.
+type Report struct {
+	Location string   `json:"location"`
+	Lat      string   `json:"lat"`
+	Lon      string   `json:"lon"`
+	Mode     string   `json:"mode"`
+	Periods  []period `json:"periods"`
+	Alerts   []alert  `json:"alerts"`
 }
 
-func writeReport(w io.Writer, rep report) {
-	fmt.Fprintf(w, "%s (%s, %s)\n\n", rep.name, rep.lat, rep.lon)
-	if rep.hourly {
-		writeHourly(w, rep.periods)
+func writeReport(w io.Writer, rep Report) {
+	fmt.Fprintf(w, "%s (%s, %s)\n\n", rep.Location, rep.Lat, rep.Lon)
+	if rep.Mode == "hourly" {
+		writeHourly(w, rep.Periods)
 	} else {
-		writeDaily(w, rep.periods)
+		writeDaily(w, rep.Periods)
 	}
 	fmt.Fprintln(w)
-	writeAlerts(w, rep.alerts)
+	writeAlerts(w, rep.Alerts)
+}
+
+// writeJSON writes rep as one JSON object. Nil slices become empty arrays
+// so a tool always sees "periods" and "alerts", not null.
+func writeJSON(w io.Writer, rep Report) error {
+	if rep.Periods == nil {
+		rep.Periods = []period{}
+	}
+	if rep.Alerts == nil {
+		rep.Alerts = []alert{}
+	}
+	return json.NewEncoder(w).Encode(rep)
 }
 
 // writeDaily prints the current period in full, then up to 7 compact days.
