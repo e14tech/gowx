@@ -14,34 +14,154 @@ import (
 )
 
 func main() {
-	zipFlag := flag.String("zip", "", "US ZIP code")
-	hourly := flag.Bool("hourly", false, "print the hourly forecast instead of the daily summary")
-	flag.Usage = func() {
-		out := flag.CommandLine.Output()
-		fmt.Fprintf(out, "Usage: gowx [-hourly] [-zip ZIP] [ZIP]\n\n")
-		fmt.Fprintf(out, "Show the National Weather Service forecast for a US ZIP code.\n")
-		fmt.Fprintf(out, "With no ZIP, gowx asks for one.\n\n")
-		flag.PrintDefaults()
+	cfg, err := parseArgs(os.Args[1:])
+	if err != nil {
+		// Flag errors, including -h, are already printed with the usage
+		// text. -h exits 0, matching flag.Parse. Any other flag error
+		// exits 2. Messages from parseArgs itself get the gowx: prefix.
+		var ferr flagError
+		if errors.As(err, &ferr) {
+			if errors.Is(err, flag.ErrHelp) {
+				os.Exit(0)
+			}
+			os.Exit(2)
+		}
+		fmt.Fprintf(os.Stderr, "gowx: %v\n", err)
+		os.Exit(1)
 	}
-	flag.Parse()
-
-	if err := run(*zipFlag, flag.Args(), *hourly); err != nil {
+	if err := run(cfg.zip, cfg.hourly); err != nil {
 		fmt.Fprintf(os.Stderr, "gowx: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(zipFlag string, args []string, hourly bool) error {
-	zip := strings.TrimSpace(zipFlag)
-	if zip != "" && len(args) > 0 {
-		return errors.New("pass the ZIP with -zip or as an argument, not both")
+// config is the command line, ready to run.
+// An empty zip means gowx should ask for one.
+type config struct {
+	zip    string
+	hourly bool
+}
+
+// flagError is a flag-package failure that has already been printed
+// (the error line and the usage text). -h is flag.ErrHelp underneath.
+type flagError struct{ err error }
+
+func (e flagError) Error() string { return e.err.Error() }
+func (e flagError) Unwrap() error { return e.err }
+
+// parseArgs parses flags and an optional ZIP from args.
+// Flags may appear before or after the ZIP. "--" stops flag parsing.
+// Two ZIPs, or -zip together with a positional ZIP, are errors.
+func parseArgs(args []string) (config, error) {
+	// ContinueOnError prints problems and returns them, instead of exiting,
+	// so tests can call this and main can choose the exit code.
+	fs := flag.NewFlagSet("gowx", flag.ContinueOnError)
+	zipFlag := fs.String("zip", "", "US ZIP code")
+	hourly := fs.Bool("hourly", false, "print the hourly forecast instead of the daily summary")
+	fs.Usage = func() {
+		out := fs.Output()
+		fmt.Fprintf(out, "Usage: gowx [-hourly] [-zip ZIP] [ZIP]\n\n")
+		fmt.Fprintf(out, "Show the National Weather Service forecast for a US ZIP code.\n")
+		fmt.Fprintf(out, "With no ZIP, gowx asks for one.\n")
+		fmt.Fprintf(out, "Flags can come before or after the ZIP. \"--\" stops flag parsing.\n\n")
+		fs.PrintDefaults()
 	}
-	if len(args) > 1 {
-		return errors.New("too many arguments")
+
+	// Pull "--" out first. Anything after it stays positional, even if
+	// it looks like a flag. The loop below then never sees it.
+	toParse, afterTerminator := splitAtTerminator(fs, args)
+
+	// The flag package stops at the first argument that is not a flag.
+	// In "51501 -hourly" that leftover is the ZIP and the flag after it.
+	// Save the ZIP, then parse again so the later flag still counts.
+	var positionals []string
+	for {
+		if err := fs.Parse(toParse); err != nil {
+			return config{}, flagError{err: err}
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		positionals = append(positionals, rest[0])
+		toParse = rest[1:]
 	}
-	if zip == "" && len(args) == 1 {
-		zip = args[0]
+	positionals = append(positionals, afterTerminator...)
+
+	if *zipFlag != "" && len(positionals) > 0 {
+		return config{}, errors.New("pass the ZIP with -zip or as an argument, not both")
 	}
+	if len(positionals) > 1 {
+		return config{}, errors.New("too many arguments")
+	}
+	zip := *zipFlag
+	if zip == "" && len(positionals) == 1 {
+		zip = positionals[0]
+	}
+	return config{zip: zip, hourly: *hourly}, nil
+}
+
+// splitAtTerminator splits args at a "--" that ends flag parsing.
+// A "--" that is the value of a flag (gowx -zip --) is not a terminator,
+// which is how the standard flag package treats it.
+func splitAtTerminator(fs *flag.FlagSet, args []string) (before, after []string) {
+	expectValue := false
+	for i, a := range args {
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		if a == "--" {
+			return args[:i], args[i+1:]
+		}
+		expectValue = takesValue(fs, a)
+	}
+	return args, nil
+}
+
+// takesValue reports whether token is a non-boolean flag that reads the
+// next argument, such as -zip 51501. -hourly does not, and -zip=51501
+// already contains its value.
+func takesValue(fs *flag.FlagSet, token string) bool {
+	name, inline := flagName(token)
+	if name == "" || inline {
+		return false
+	}
+	f := fs.Lookup(name)
+	if f == nil {
+		return false
+	}
+	// Boolean flags implement IsBoolFlag. The flag package uses the same
+	// check to decide that -hourly does not consume the next argument.
+	if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+		return false
+	}
+	return true
+}
+
+// flagName extracts the name from -name, --name, or -name=value.
+// inline is true when "=value" is attached. Non-flags, including "--"
+// and "-", return an empty name.
+func flagName(token string) (name string, inline bool) {
+	if len(token) < 2 || token[0] != '-' {
+		return "", false
+	}
+	if strings.HasPrefix(token, "--") {
+		name = token[2:]
+	} else {
+		name = token[1:]
+	}
+	if name == "" || name[0] == '-' || name[0] == '=' {
+		return "", false
+	}
+	if before, _, ok := strings.Cut(name, "="); ok {
+		return before, true
+	}
+	return name, false
+}
+
+func run(zip string, hourly bool) error {
+	zip = strings.TrimSpace(zip)
 
 	var err error
 	if zip == "" {
