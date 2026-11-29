@@ -8,11 +8,11 @@ import (
 
 func TestWriteDailyStartsInDaytime(t *testing.T) {
 	var buf bytes.Buffer
-	writeReport(&buf, report{
-		name: "Sac City, IA",
-		lat:  "42.4171",
-		lon:  "-94.9960",
-		periods: []period{
+	writeReport(&buf, Report{
+		Location: "Sac City, IA",
+		Lat:      "42.4171",
+		Lon:      "-94.9960",
+		Periods: []period{
 			{
 				Name: "Today", IsDaytime: true, Temperature: 64, TemperatureUnit: "F",
 				WindSpeed: "2 to 10 mph", WindDirection: "SW", ShortForecast: "Sunny",
@@ -55,11 +55,11 @@ func TestWriteDailyStartsInDaytime(t *testing.T) {
 
 func TestWriteDailyStartsAtNight(t *testing.T) {
 	var buf bytes.Buffer
-	writeReport(&buf, report{
-		name: "Sac City, IA",
-		lat:  "42.4171",
-		lon:  "-94.9960",
-		periods: []period{
+	writeReport(&buf, Report{
+		Location: "Sac City, IA",
+		Lat:      "42.4171",
+		Lon:      "-94.9960",
+		Periods: []period{
 			{
 				Name: "Tonight", IsDaytime: false, Temperature: 44, TemperatureUnit: "F",
 				WindSpeed: "2 to 8 mph", WindDirection: "SE", ShortForecast: "Mostly Cloudy",
@@ -73,7 +73,7 @@ func TestWriteDailyStartsAtNight(t *testing.T) {
 				Name: "Friday Night", IsDaytime: false, Temperature: 52, TemperatureUnit: "F",
 			},
 		},
-		alerts: []alert{{
+		Alerts: []alert{{
 			Event: "Frost Advisory", Severity: "Minor",
 			Headline: "Frost Advisory until\nFriday morning",
 		}},
@@ -99,12 +99,12 @@ func TestWriteDailyStartsAtNight(t *testing.T) {
 
 func TestWriteHourly(t *testing.T) {
 	var buf bytes.Buffer
-	writeReport(&buf, report{
-		name:   "Sac City, IA",
-		lat:    "42.4171",
-		lon:    "-94.9960",
-		hourly: true,
-		periods: []period{{
+	writeReport(&buf, Report{
+		Location: "Sac City, IA",
+		Lat:      "42.4171",
+		Lon:      "-94.9960",
+		Mode:     "hourly",
+		Periods: []period{{
 			Name: "2pm", Temperature: 63, TemperatureUnit: "F",
 			WindSpeed: "5 mph", WindDirection: "SW", ShortForecast: "Sunny",
 		}},
@@ -123,12 +123,12 @@ func TestWriteHourly(t *testing.T) {
 
 func TestWriteHourlyUsesStartTimeWhenNameEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	writeReport(&buf, report{
-		name:   "Sac City, IA",
-		lat:    "42.4171",
-		lon:    "-94.9960",
-		hourly: true,
-		periods: []period{{
+	writeReport(&buf, Report{
+		Location: "Sac City, IA",
+		Lat:      "42.4171",
+		Lon:      "-94.9960",
+		Mode:     "hourly",
+		Periods: []period{{
 			StartTime:       "2026-11-19T11:00:00-06:00",
 			Temperature:     54,
 			TemperatureUnit: "F",

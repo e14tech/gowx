@@ -156,7 +156,13 @@ func TestNWSJSON(t *testing.T) {
 			}
 			fmt.Fprint(w, `{
 				"features": [
-					{"properties": {"event": "Frost Advisory", "headline": "Frost Advisory until Friday morning", "severity": "Minor"}}
+					{"properties": {
+						"event": "Frost Advisory",
+						"headline": "Frost Advisory until Friday morning",
+						"severity": "Minor",
+						"description": "Frost is expected.",
+						"ends": "2026-11-20T08:00:00-06:00"
+					}}
 				]
 			}`)
 		default:
@@ -204,6 +210,9 @@ func TestNWSJSON(t *testing.T) {
 	}
 	if len(alerts) != 1 || alerts[0].Event != "Frost Advisory" || alerts[0].Severity != "Minor" {
 		t.Fatalf("alerts = %+v", alerts)
+	}
+	if alerts[0].Description != "Frost is expected." || alerts[0].Ends != "2026-11-20T08:00:00-06:00" {
+		t.Fatalf("alert details = %+v", alerts[0])
 	}
 }
 

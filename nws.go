@@ -8,24 +8,30 @@ import (
 )
 
 // period is one block of an NWS forecast (a daytime high or a nighttime low).
-// The json tags are the field names in the response.
+// The json tags are the field names in the NWS response and in -json output.
 // Hourly periods usually leave Name empty and put the clock time in StartTime.
+// detailedForecast is left out of the JSON when NWS did not send one.
 type period struct {
-	Name             string `json:"name"`
-	StartTime        string `json:"startTime"`
+	Name             string `json:"name,omitempty"`
+	StartTime        string `json:"startTime,omitempty"`
 	Temperature      int    `json:"temperature"`
 	TemperatureUnit  string `json:"temperatureUnit"`
 	WindSpeed        string `json:"windSpeed"`
 	WindDirection    string `json:"windDirection"`
 	ShortForecast    string `json:"shortForecast"`
-	DetailedForecast string `json:"detailedForecast"`
+	DetailedForecast string `json:"detailedForecast,omitempty"`
 	IsDaytime        bool   `json:"isDaytime"`
 }
 
+// alert is one active NWS alert. The json tags are the response names
+// and the -json output names. description and ends are omitted when
+// the alert does not include them.
 type alert struct {
-	Event    string `json:"event"`
-	Headline string `json:"headline"`
-	Severity string `json:"severity"`
+	Event       string `json:"event"`
+	Headline    string `json:"headline,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	Description string `json:"description,omitempty"`
+	Ends        string `json:"ends,omitempty"`
 }
 
 // daySummary is one line of the compact list: the daytime high and the

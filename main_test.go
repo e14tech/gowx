@@ -40,6 +40,7 @@ func TestParseArgs(t *testing.T) {
 		args   []string
 		zip    string
 		hourly bool
+		json   bool
 		err    string
 	}{
 		{
@@ -111,6 +112,36 @@ func TestParseArgs(t *testing.T) {
 			zip:    "51501",
 			hourly: true,
 		},
+		{
+			name: "zip then json",
+			args: []string{"51501", "-json"},
+			zip:  "51501",
+			json: true,
+		},
+		{
+			name: "json then zip",
+			args: []string{"-json", "51501"},
+			zip:  "51501",
+			json: true,
+		},
+		{
+			name:   "json and hourly after the zip",
+			args:   []string{"51501", "-hourly", "-json"},
+			zip:    "51501",
+			hourly: true,
+			json:   true,
+		},
+		{
+			name: "json only",
+			args: []string{"-json"},
+			json: true,
+		},
+		{
+			name: "json with two zips",
+			args: []string{"-json", "51501", "50583"},
+			json: true,
+			err:  "too many arguments",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,13 +150,17 @@ func TestParseArgs(t *testing.T) {
 				if err == nil || err.Error() != tc.err {
 					t.Fatalf("error = %v; want %q", err, tc.err)
 				}
+				if cfg.json != tc.json {
+					t.Fatalf("json = %v; want %v", cfg.json, tc.json)
+				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("parseArgs() error = %v", err)
 			}
-			if cfg.zip != tc.zip || cfg.hourly != tc.hourly {
-				t.Fatalf("got zip=%q hourly=%v; want zip=%q hourly=%v", cfg.zip, cfg.hourly, tc.zip, tc.hourly)
+			if cfg.zip != tc.zip || cfg.hourly != tc.hourly || cfg.json != tc.json {
+				t.Fatalf("got zip=%q hourly=%v json=%v; want zip=%q hourly=%v json=%v",
+					cfg.zip, cfg.hourly, cfg.json, tc.zip, tc.hourly, tc.json)
 			}
 		})
 	}

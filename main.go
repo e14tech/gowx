@@ -26,20 +26,31 @@ func main() {
 			}
 			os.Exit(2)
 		}
-		fmt.Fprintf(os.Stderr, "gowx: %v\n", err)
+		writeFailure(cfg.json, err, os.Stdout, os.Stderr)
 		os.Exit(1)
 	}
-	if err := run(cfg.zip, cfg.hourly); err != nil {
-		fmt.Fprintf(os.Stderr, "gowx: %v\n", err)
+	if err := run(cfg, os.Stdin, os.Stdout); err != nil {
+		writeFailure(cfg.json, err, os.Stdout, os.Stderr)
 		os.Exit(1)
 	}
 }
 
+// writeFailure reports a problem. -json prints {"error":"..."} on stdout
+// and does not add the gowx: prefix. Text mode keeps that prefix on stderr.
+func writeFailure(jsonMode bool, err error, stdout, stderr io.Writer) {
+	if jsonMode {
+		writeJSONError(stdout, err)
+		return
+	}
+	fmt.Fprintf(stderr, "gowx: %v\n", err)
+}
+
 // config is the command line, ready to run.
-// An empty zip means gowx should ask for one.
+// An empty zip means gowx should ask for one, unless json is set.
 type config struct {
 	zip    string
 	hourly bool
+	json   bool
 }
 
 // flagError is a flag-package failure that has already been printed
@@ -58,11 +69,12 @@ func parseArgs(args []string) (config, error) {
 	fs := flag.NewFlagSet("gowx", flag.ContinueOnError)
 	zipFlag := fs.String("zip", "", "US ZIP code")
 	hourly := fs.Bool("hourly", false, "print the hourly forecast instead of the daily summary")
+	asJSON := fs.Bool("json", false, "print the forecast as JSON instead of the text report")
 	fs.Usage = func() {
 		out := fs.Output()
-		fmt.Fprintf(out, "Usage: gowx [-hourly] [-zip ZIP] [ZIP]\n\n")
+		fmt.Fprintf(out, "Usage: gowx [-hourly] [-json] [-zip ZIP] [ZIP]\n\n")
 		fmt.Fprintf(out, "Show the National Weather Service forecast for a US ZIP code.\n")
-		fmt.Fprintf(out, "With no ZIP, gowx asks for one.\n")
+		fmt.Fprintf(out, "With no ZIP, gowx asks for one. -json does not ask; it requires a ZIP.\n")
 		fmt.Fprintf(out, "Flags can come before or after the ZIP. \"--\" stops flag parsing.\n\n")
 		fs.PrintDefaults()
 	}
@@ -88,17 +100,21 @@ func parseArgs(args []string) (config, error) {
 	}
 	positionals = append(positionals, afterTerminator...)
 
+	// Keep the flags on the config even when the ZIP is wrong, so -json
+	// can print {"error":"..."} instead of the text-mode line.
+	cfg := config{hourly: *hourly, json: *asJSON}
 	if *zipFlag != "" && len(positionals) > 0 {
-		return config{}, errors.New("pass the ZIP with -zip or as an argument, not both")
+		cfg.zip = *zipFlag
+		return cfg, errors.New("pass the ZIP with -zip or as an argument, not both")
 	}
 	if len(positionals) > 1 {
-		return config{}, errors.New("too many arguments")
+		return cfg, errors.New("too many arguments")
 	}
-	zip := *zipFlag
-	if zip == "" && len(positionals) == 1 {
-		zip = positionals[0]
+	cfg.zip = *zipFlag
+	if cfg.zip == "" && len(positionals) == 1 {
+		cfg.zip = positionals[0]
 	}
-	return config{zip: zip, hourly: *hourly}, nil
+	return cfg, nil
 }
 
 // splitAtTerminator splits args at a "--" that ends flag parsing.
@@ -160,13 +176,21 @@ func flagName(token string) (name string, inline bool) {
 	return name, false
 }
 
-func run(zip string, hourly bool) error {
-	zip = strings.TrimSpace(zip)
+func run(cfg config, stdin io.Reader, stdout io.Writer) error {
+	return runService(cfg, newService(), stdin, stdout)
+}
+
+func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) error {
+	zip := strings.TrimSpace(cfg.zip)
 
 	var err error
 	if zip == "" {
+		// A tool calling -json cannot answer a prompt. Missing ZIP is an error.
+		if cfg.json {
+			return errors.New("ZIP is required")
+		}
 		fmt.Fprint(os.Stderr, "Enter a US ZIP code: ")
-		zip, err = readZIP(os.Stdin)
+		zip, err = readZIP(stdin)
 		if err != nil {
 			return err
 		}
@@ -181,7 +205,6 @@ func run(zip string, hourly bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	svc := newService()
 	lat, lon, display, err := svc.geocode(ctx, zip)
 	if err != nil {
 		return err
@@ -198,12 +221,14 @@ func run(zip string, hourly bool) error {
 		name = "ZIP " + zip
 	}
 
+	mode := "daily"
 	forecastURL := meta.forecast
-	if hourly {
+	if cfg.hourly {
 		if meta.hourly == "" {
 			return fmt.Errorf("points %s,%s: response missing hourly forecast URL", lat, lon)
 		}
 		forecastURL = meta.hourly
+		mode = "hourly"
 	}
 	periods, err := svc.forecast(ctx, forecastURL)
 	if err != nil {
@@ -214,14 +239,18 @@ func run(zip string, hourly bool) error {
 		return err
 	}
 
-	writeReport(os.Stdout, report{
-		name:    name,
-		lat:     lat,
-		lon:     lon,
-		periods: periods,
-		alerts:  alerts,
-		hourly:  hourly,
-	})
+	rep := Report{
+		Location: name,
+		Lat:      lat,
+		Lon:      lon,
+		Mode:     mode,
+		Periods:  periods,
+		Alerts:   alerts,
+	}
+	if cfg.json {
+		return writeJSON(stdout, rep)
+	}
+	writeReport(stdout, rep)
 	return nil
 }
 
