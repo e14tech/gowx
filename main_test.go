@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -39,6 +40,8 @@ func TestParseArgs(t *testing.T) {
 		name   string
 		args   []string
 		zip    string
+		city   string
+		state  string
 		hourly bool
 		json   bool
 		err    string
@@ -142,6 +145,126 @@ func TestParseArgs(t *testing.T) {
 			json: true,
 			err:  "too many arguments",
 		},
+		{
+			name:  "city and state",
+			args:  []string{"-city", "Sac City", "-state", "IA"},
+			city:  "Sac City",
+			state: "IA",
+		},
+		{
+			name:  "lowercase state and json",
+			args:  []string{"-json", "-city", "Sac City", "-state", "ia"},
+			city:  "Sac City",
+			state: "IA",
+			json:  true,
+		},
+		{
+			name:   "state then city then hourly",
+			args:   []string{"-state", "mo", "-hourly", "-city", "Springfield"},
+			city:   "Springfield",
+			state:  "MO",
+			hourly: true,
+		},
+		{
+			name:  "dc",
+			args:  []string{"-city", "Washington", "-state", "dc"},
+			city:  "Washington",
+			state: "DC",
+		},
+		{
+			name:  "trimmed city and state",
+			args:  []string{"-city", "  Nome  ", "-state", " ak "},
+			city:  "Nome",
+			state: "AK",
+		},
+		{
+			name:  "equals form",
+			args:  []string{"--city=Springfield", "--state=mo", "--json"},
+			city:  "Springfield",
+			state: "MO",
+			json:  true,
+		},
+		{
+			name: "city without state",
+			args: []string{"-city", "Sac City"},
+			err:  "pass -city and -state together",
+		},
+		{
+			name: "state without city",
+			args: []string{"-state", "IA"},
+			err:  "pass -city and -state together",
+		},
+		{
+			name: "json after city without state",
+			args: []string{"-city", "Sac City", "-json"},
+			json: true,
+			err:  "pass -city and -state together",
+		},
+		{
+			name: "json before state without city",
+			args: []string{"-json", "-state", "IA"},
+			json: true,
+			err:  "pass -city and -state together",
+		},
+		{
+			name: "city state and positional zip",
+			args: []string{"-city", "Sac City", "-state", "IA", "50583"},
+			err:  "pass a ZIP or -city and -state, not both",
+		},
+		{
+			name: "json after city state and positional zip",
+			args: []string{"-city", "Sac City", "-state", "IA", "50583", "-json"},
+			json: true,
+			err:  "pass a ZIP or -city and -state, not both",
+		},
+		{
+			name: "city state and zip flag",
+			args: []string{"-zip", "50583", "-city", "Sac City", "-state", "IA"},
+			err:  "pass a ZIP or -city and -state, not both",
+		},
+		{
+			name: "invalid state name",
+			args: []string{"-city", "Sac City", "-state", "Iowa"},
+			err:  `state must be a 2-letter US state or DC, got "Iowa"`,
+		},
+		{
+			name: "invalid state code",
+			args: []string{"-city", "Nome", "-state", "XX", "-json"},
+			json: true,
+			err:  `state must be a 2-letter US state or DC, got "XX"`,
+		},
+		{
+			name: "territory is not a state",
+			args: []string{"-city", "San Juan", "-state", "PR"},
+			err:  `state must be a 2-letter US state or DC, got "PR"`,
+		},
+		{
+			name: "blank city counts as missing",
+			args: []string{"-city", "   ", "-state", "IA"},
+			err:  "pass -city and -state together",
+		},
+		{
+			name:  "city value that looks like a flag",
+			args:  []string{"-city", "-json", "-state", "IA"},
+			city:  "-json",
+			state: "IA",
+		},
+		{
+			name:  "double dash as a city value is not the terminator",
+			args:  []string{"-city", "--", "-state", "IA"},
+			city:  "--",
+			state: "IA",
+		},
+		{
+			name: "terminator then city flags are positionals",
+			args: []string{"-city", "Sac City", "--", "-state", "IA"},
+			err:  "too many arguments",
+		},
+		{
+			name: "city state terminator and a zip",
+			args: []string{"-city", "Sac City", "-state", "IA", "--", "50583"},
+			err:  "pass a ZIP or -city and -state, not both",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,11 +281,37 @@ func TestParseArgs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseArgs() error = %v", err)
 			}
-			if cfg.zip != tc.zip || cfg.hourly != tc.hourly || cfg.json != tc.json {
-				t.Fatalf("got zip=%q hourly=%v json=%v; want zip=%q hourly=%v json=%v",
-					cfg.zip, cfg.hourly, cfg.json, tc.zip, tc.hourly, tc.json)
+			if cfg.zip != tc.zip || cfg.city != tc.city || cfg.state != tc.state || cfg.hourly != tc.hourly || cfg.json != tc.json {
+				t.Fatalf("got zip=%q city=%q state=%q hourly=%v json=%v; want zip=%q city=%q state=%q hourly=%v json=%v",
+					cfg.zip, cfg.city, cfg.state, cfg.hourly, cfg.json, tc.zip, tc.city, tc.state, tc.hourly, tc.json)
 			}
 		})
+	}
+}
+
+func TestUSStateCodes(t *testing.T) {
+	if len(usStateCodes) != 51 {
+		t.Fatalf("len = %d, want 51 (50 states + DC)", len(usStateCodes))
+	}
+	for code := range usStateCodes {
+		cfg, err := parseArgs([]string{"-city", "X", "-state", strings.ToLower(code)})
+		if err != nil || cfg.state != code || cfg.city != "X" {
+			t.Errorf("%s: state=%q city=%q err=%v", code, cfg.state, cfg.city, err)
+		}
+	}
+}
+
+func TestTextModePlaceError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"-city", "Sac City"}, strings.NewReader(""), &stdout, &stderr, nil)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if stderr.String() != "gowx: pass -city and -state together\n" {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
 

@@ -279,6 +279,196 @@ func TestRunJSONFetchError(t *testing.T) {
 	}
 }
 
+func TestJSONModeErrorExit(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		kind       string
+		wantCode   string
+		wantMsg    string
+		wantInput  string
+		wantStatus int
+		wantSvc    string
+	}{
+		{
+			name:      "city without state",
+			args:      []string{"-city", "Sac City", "-json"},
+			wantCode:  codeInvalidArgs,
+			wantMsg:   "pass -city and -state together",
+			wantInput: "Sac City",
+		},
+		{
+			name:      "state without city",
+			args:      []string{"-json", "-state", "IA"},
+			wantCode:  codeInvalidArgs,
+			wantMsg:   "pass -city and -state together",
+			wantInput: "IA",
+		},
+		{
+			name:      "city and state with a positional zip",
+			args:      []string{"-city", "Sac City", "-state", "IA", "50583", "-json"},
+			wantCode:  codeInvalidArgs,
+			wantMsg:   "pass a ZIP or -city and -state, not both",
+			wantInput: "50583 Sac City IA",
+		},
+		{
+			name:      "invalid state",
+			args:      []string{"-city", "Springfield", "-json", "-state", "Missouri"},
+			wantCode:  codeInvalidArgs,
+			wantMsg:   `state must be a 2-letter US state or DC, got "Missouri"`,
+			wantInput: "Springfield Missouri",
+		},
+		{
+			name:      "city not found",
+			args:      []string{"-city", "Nowhereville", "-state", "IA", "-json"},
+			kind:      "notfound",
+			wantCode:  codeGeocodeNotFound,
+			wantMsg:   "no location for Nowhereville, IA",
+			wantInput: "Nowhereville, IA",
+			wantSvc:   serviceNominatim,
+		},
+		{
+			name:       "marine forecast 404",
+			args:       []string{"99762", "-json"},
+			kind:       "marine",
+			wantCode:   codeMarineForecast,
+			wantMsg:    "no land forecast for that point; try -city and -state",
+			wantInput:  "99762",
+			wantStatus: http.StatusNotFound,
+			wantSvc:    serviceNWS,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runCLI(tc.args, &failReader{}, &stdout, &stderr, jsonErrorService(t, tc.kind))
+			if code == 0 {
+				t.Fatalf("exit = 0; want non-zero\nstdout %s\nstderr %s", stdout.String(), stderr.String())
+			}
+			if code != 1 {
+				t.Fatalf("exit = %d; want 1", code)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q; -json errors are JSON on stdout", stderr.String())
+			}
+			var root map[string]any
+			if err := json.Unmarshal(stdout.Bytes(), &root); err != nil {
+				t.Fatalf("stdout is not JSON: %v\n%s", err, stdout.String())
+			}
+			errObj, ok := root["error"].(map[string]any)
+			if !ok || errObj == nil {
+				t.Fatalf("missing error object: %s", stdout.String())
+			}
+			for _, key := range []string{"code", "message", "hint", "retryable"} {
+				if _, present := errObj[key]; !present {
+					t.Errorf("error missing %s: %s", key, stdout.String())
+				}
+			}
+			if errObj["code"] != tc.wantCode || errObj["message"] != tc.wantMsg {
+				t.Fatalf("code=%v message=%v; want code=%s message=%s\n%s", errObj["code"], errObj["message"], tc.wantCode, tc.wantMsg, stdout.String())
+			}
+			if errObj["input"] != tc.wantInput {
+				t.Fatalf("input = %v; want %q", errObj["input"], tc.wantInput)
+			}
+			if tc.wantStatus == 0 {
+				if _, present := errObj["httpStatus"]; present {
+					t.Errorf("httpStatus should be omitted: %v", errObj["httpStatus"])
+				}
+			} else if errObj["httpStatus"] != float64(tc.wantStatus) {
+				t.Errorf("httpStatus = %v; want %d", errObj["httpStatus"], tc.wantStatus)
+			}
+			if tc.wantSvc == "" {
+				if _, present := errObj["service"]; present {
+					t.Errorf("service should be omitted: %v", errObj["service"])
+				}
+			} else if errObj["service"] != tc.wantSvc {
+				t.Errorf("service = %v; want %s", errObj["service"], tc.wantSvc)
+			}
+			if errObj["retryable"] != false {
+				t.Errorf("retryable = %v; want false", errObj["retryable"])
+			}
+		})
+	}
+}
+
+func TestRunCLICityJSON(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search":
+			q := r.URL.Query()
+			if q.Get("city") != "Sac City" || q.Get("state") != "IA" || q.Get("country") != "United States" || q.Get("format") != "json" || q.Get("postalcode") != "" {
+				t.Errorf("query = %s", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `[{"lat":"42.4170794","lon":"-94.9959818","display_name":"Sac City, Iowa"}]`)
+		case strings.HasPrefix(r.URL.Path, "/points/"):
+			fmt.Fprintf(w, `{"properties":{"forecast":%q,"forecastHourly":%q,"relativeLocation":{"properties":{"city":"Sac City","state":"IA"}}}}`, srv.URL+"/forecast", srv.URL+"/hourly")
+		case r.URL.Path == "/forecast":
+			fmt.Fprint(w, `{"properties":{"periods":[{"name":"Today","temperature":64,"temperatureUnit":"F","windSpeed":"2 to 10 mph","windDirection":"SW","shortForecast":"Sunny","isDaytime":true}]}}`)
+		case r.URL.Path == "/alerts/active":
+			fmt.Fprint(w, `{"features":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc := newTestService(srv.URL, srv.URL)
+	var stdout, stderr bytes.Buffer
+	code := runCLI([]string{"-city", "Sac City", "-state", "ia", "-json"}, &failReader{}, &stdout, &stderr, svc)
+	if code != 0 {
+		t.Fatalf("exit = %d\nstdout %s\nstderr %s", code, stdout.String(), stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	var got Report
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("%v\n%s", err, stdout.String())
+	}
+	if got.Location != "Sac City, IA" || got.Lat != "42.4171" || got.Lon != "-94.9960" || got.Mode != "daily" {
+		t.Fatalf("header = %+v", got)
+	}
+	if _, err := json.Marshal(got); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func jsonErrorService(t *testing.T, kind string) *service {
+	t.Helper()
+	if kind == "" {
+		return nil
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch kind {
+		case "notfound":
+			if r.URL.Path == "/search" {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+		case "marine":
+			switch {
+			case r.URL.Path == "/search":
+				fmt.Fprint(w, `[{"lat":"64.5011","lon":"-165.4064","display_name":"Nome, Alaska"}]`)
+				return
+			case strings.HasPrefix(r.URL.Path, "/points/"):
+				fmt.Fprintf(w, `{"properties":{"forecast":%q,"forecastHourly":%q}}`, srv.URL+"/forecast", srv.URL+"/hourly")
+				return
+			case r.URL.Path == "/forecast":
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"title":"Marine Forecast Not Supported","status":404,"detail":"No land forecast is available for this marine location."}`)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	svc := newTestService(srv.URL, srv.URL)
+	svc.attempts = 1
+	return svc
+}
+
 type failReader struct{ read bool }
 
 func (r *failReader) Read([]byte) (int, error) {

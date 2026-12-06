@@ -22,7 +22,10 @@ var (
 	errNWSPointsFailed   = errors.New("nws points failed")
 	errNWSForecastFailed = errors.New("nws forecast failed")
 	errNWSAlertsFailed   = errors.New("nws alerts failed")
-	errInternal          = errors.New("internal")
+	// errMarineForecast is the NWS 404 titled "Marine Forecast Not Supported".
+	// The point is over water. gowx does not fetch a marine forecast.
+	errMarineForecast = errors.New("marine forecast")
+	errInternal       = errors.New("internal")
 )
 
 const (
@@ -37,6 +40,7 @@ const (
 	codeNWSPointsFailed   = "nws_points_failed"
 	codeNWSForecastFailed = "nws_forecast_failed"
 	codeNWSAlertsFailed   = "nws_alerts_failed"
+	codeMarineForecast    = "marine_forecast"
 	codeTimeout           = "timeout"
 	codeCanceled          = "canceled"
 	codeInternal          = "internal"
@@ -44,9 +48,12 @@ const (
 
 // statusError is an HTTP response that was not 200.
 // The text matches the old "HTTP %d: body" line so text mode stays the same.
+// title is set when the body is a problem document (NWS sends one).
+// "Marine Forecast Not Supported" is the title that means the point is over water.
 type statusError struct {
 	status int
 	body   string
+	title  string
 }
 
 func (e *statusError) Error() string {
@@ -156,6 +163,8 @@ func classify(err error) errorInfo {
 		info.Code = codeNWSForecastFailed
 	case errors.Is(err, errNWSAlertsFailed):
 		info.Code = codeNWSAlertsFailed
+	case errors.Is(err, errMarineForecast):
+		info.Code = codeMarineForecast
 	default:
 		info.Code = codeInternal
 	}
@@ -181,11 +190,13 @@ func isTimeout(err error) bool {
 func hintFor(code string, retryable bool) string {
 	switch code {
 	case codeInvalidArgs:
-		return "Pass one ZIP code, with -zip or as the argument, not both."
+		return "Pass one ZIP, or pass -city and -state together. -state is a 2-letter code or DC."
 	case codeInvalidZIP, codeMissingZIP:
 		return "Ask for a 5-digit US ZIP code."
 	case codeGeocodeNotFound:
-		return "Ask for a different US ZIP code."
+		return "Ask for a different US ZIP, or a city and state."
+	case codeMarineForecast:
+		return "There is no land forecast for that point. Try -city and -state."
 	case codeCanceled:
 		return "The request was canceled. Ask again if you still want the forecast."
 	case codeTimeout:

@@ -98,7 +98,9 @@ func (s *service) getJSON(ctx context.Context, rawURL string, nws bool, dest any
 		if resp.StatusCode != http.StatusOK {
 			// statusError keeps the status on the chain so -json can report
 			// it with errors.As. The text matches the old HTTP %d message.
-			se := &statusError{status: resp.StatusCode, body: snippet(body)}
+			// title is read from the full body. snippet may cut the body
+			// short, and the title is what distinguishes one 404 from another.
+			se := &statusError{status: resp.StatusCode, body: snippet(body), title: problemTitle(body)}
 			if resp.StatusCode >= 500 {
 				lastErr = se
 				continue
@@ -111,6 +113,18 @@ func (s *service) getJSON(ctx context.Context, rawURL string, nws bool, dest any
 		return nil
 	}
 	return fmt.Errorf("GET %s after %d attempts: %w", rawURL, attempts, lastErr)
+}
+
+// problemTitle reads the "title" of a problem document (RFC 7807).
+// NWS error bodies use that shape. A body that is not JSON has no title.
+func problemTitle(b []byte) string {
+	var p struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Title)
 }
 
 func snippet(b []byte) string {

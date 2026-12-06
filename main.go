@@ -1,4 +1,5 @@
-// Command gowx prints the National Weather Service forecast for a US ZIP code.
+// Command gowx prints the National Weather Service forecast for a US ZIP
+// code, or for a city and state.
 package main
 
 import (
@@ -14,25 +15,39 @@ import (
 )
 
 func main() {
-	cfg, err := parseArgs(os.Args[1:])
+	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, nil))
+}
+
+// runCLI parses args and prints a forecast. It returns the process exit
+// code so tests can check a failure without os.Exit stopping the test.
+// svc is the HTTP setup. nil uses the real Nominatim and NWS hosts.
+// Tests pass a service pointed at httptest.
+//
+// Flag errors, including -h, are already printed with the usage text.
+// -h exits 0, matching flag.Parse. Any other flag error exits 2.
+// Messages from parseArgs itself go through writeFailure, which prints
+// JSON when -json was set and the gowx: line otherwise.
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, svc *service) int {
+	cfg, err := parseArgs(args)
 	if err != nil {
-		// Flag errors, including -h, are already printed with the usage
-		// text. -h exits 0, matching flag.Parse. Any other flag error
-		// exits 2. Messages from parseArgs itself get the gowx: prefix.
 		var ferr flagError
 		if errors.As(err, &ferr) {
 			if errors.Is(err, flag.ErrHelp) {
-				os.Exit(0)
+				return 0
 			}
-			os.Exit(2)
+			return 2
 		}
-		writeFailure(cfg.json, err, os.Stdout, os.Stderr)
-		os.Exit(1)
+		writeFailure(cfg.json, err, stdout, stderr)
+		return 1
 	}
-	if err := run(cfg, os.Stdin, os.Stdout); err != nil {
-		writeFailure(cfg.json, err, os.Stdout, os.Stderr)
-		os.Exit(1)
+	if svc == nil {
+		svc = newService()
 	}
+	if err := runService(cfg, svc, stdin, stdout); err != nil {
+		writeFailure(cfg.json, err, stdout, stderr)
+		return 1
+	}
+	return 0
 }
 
 // writeFailure reports a problem. -json prints a structured error object on
@@ -46,9 +61,12 @@ func writeFailure(jsonMode bool, err error, stdout, stderr io.Writer) {
 }
 
 // config is the command line, ready to run.
-// An empty zip means gowx should ask for one, unless json is set.
+// An empty zip means gowx should ask for one, unless json is set
+// or a city and state were given.
 type config struct {
 	zip    string
+	city   string
+	state  string
 	hourly bool
 	json   bool
 }
@@ -68,13 +86,17 @@ func parseArgs(args []string) (config, error) {
 	// so tests can call this and main can choose the exit code.
 	fs := flag.NewFlagSet("gowx", flag.ContinueOnError)
 	zipFlag := fs.String("zip", "", "US ZIP code")
+	cityFlag := fs.String("city", "", "US city name; requires -state")
+	stateFlag := fs.String("state", "", "2-letter US state or DC; requires -city")
 	hourly := fs.Bool("hourly", false, "print the hourly forecast instead of the daily summary")
 	asJSON := fs.Bool("json", false, "print the forecast as JSON instead of the text report")
 	fs.Usage = func() {
 		out := fs.Output()
-		fmt.Fprintf(out, "Usage: gowx [-hourly] [-json] [-zip ZIP] [ZIP]\n\n")
-		fmt.Fprintf(out, "Show the National Weather Service forecast for a US ZIP code.\n")
-		fmt.Fprintf(out, "With no ZIP, gowx asks for one. -json does not ask; it requires a ZIP.\n")
+		fmt.Fprintf(out, "Usage: gowx [-hourly] [-json] [-zip ZIP] [ZIP]\n")
+		fmt.Fprintf(out, "       gowx [-hourly] [-json] -city CITY -state ST\n\n")
+		fmt.Fprintf(out, "Show the National Weather Service forecast for a US ZIP code,\n")
+		fmt.Fprintf(out, "or for a city and state.\n")
+		fmt.Fprintf(out, "With no place, gowx asks for a ZIP. -json does not ask; it requires a ZIP, or -city and -state.\n")
 		fmt.Fprintf(out, "Flags can come before or after the ZIP. \"--\" stops flag parsing.\n\n")
 		fs.PrintDefaults()
 	}
@@ -100,9 +122,15 @@ func parseArgs(args []string) (config, error) {
 	}
 	positionals = append(positionals, afterTerminator...)
 
-	// Keep the flags on the config even when the ZIP is wrong, so -json
+	// Keep the flags on the config even when the place is wrong, so -json
 	// can print a structured error instead of the text-mode line.
-	cfg := config{hourly: *hourly, json: *asJSON}
+	//
+	// City and state are checked here, after the parse loop, not inside
+	// a flag's Set method. Flags may appear in any order, so -json might
+	// be the last argument. The loop has already seen it by this point.
+	city := strings.TrimSpace(*cityFlag)
+	state := strings.TrimSpace(*stateFlag)
+	cfg := config{hourly: *hourly, json: *asJSON, city: city, state: state}
 	if *zipFlag != "" && len(positionals) > 0 {
 		cfg.zip = *zipFlag
 		return cfg, opErr(errInvalidArgs, "", joinInput(*zipFlag, positionals), "pass the ZIP with -zip or as an argument, not both", nil)
@@ -114,7 +142,47 @@ func parseArgs(args []string) (config, error) {
 	if cfg.zip == "" && len(positionals) == 1 {
 		cfg.zip = positionals[0]
 	}
+	return checkPlace(cfg)
+}
+
+// checkPlace applies the city/state rules. A ZIP-only command skips them.
+// -city and -state are a pair. That pair cannot be combined with a ZIP.
+// -state must be a 2-letter code or DC. The check is case-insensitive.
+func checkPlace(cfg config) (config, error) {
+	city, state := cfg.city, cfg.state
+	// One side is set and the other is blank. They have to be passed together.
+	if (city == "") != (state == "") {
+		return cfg, opErr(errInvalidArgs, "", joinInput(cfg.zip, []string{city, state}), "pass -city and -state together", nil)
+	}
+	if city != "" && cfg.zip != "" {
+		return cfg, opErr(errInvalidArgs, "", joinInput(cfg.zip, []string{city, state}), "pass a ZIP or -city and -state, not both", nil)
+	}
+	if city == "" {
+		return cfg, nil
+	}
+	code := strings.ToUpper(state)
+	if _, ok := usStateCodes[code]; !ok {
+		return cfg, opErr(errInvalidArgs, "", joinInput(city, []string{state}), fmt.Sprintf("state must be a 2-letter US state or DC, got %q", state), nil)
+	}
+	cfg.state = code
 	return cfg, nil
+}
+
+// usStateCodes is the 50 states plus DC. Nominatim's state parameter
+// accepts the 2-letter code, so "IA" does not need to become "Iowa".
+// The empty struct is a set: the value is unused, and the key is the code.
+var usStateCodes = map[string]struct{}{
+	"AL": {}, "AK": {}, "AZ": {}, "AR": {}, "CA": {},
+	"CO": {}, "CT": {}, "DE": {}, "FL": {}, "GA": {},
+	"HI": {}, "ID": {}, "IL": {}, "IN": {}, "IA": {},
+	"KS": {}, "KY": {}, "LA": {}, "ME": {}, "MD": {},
+	"MA": {}, "MI": {}, "MN": {}, "MS": {}, "MO": {},
+	"MT": {}, "NE": {}, "NV": {}, "NH": {}, "NJ": {},
+	"NM": {}, "NY": {}, "NC": {}, "ND": {}, "OH": {},
+	"OK": {}, "OR": {}, "PA": {}, "RI": {}, "SC": {},
+	"SD": {}, "TN": {}, "TX": {}, "UT": {}, "VT": {},
+	"VA": {}, "WA": {}, "WV": {}, "WI": {}, "WY": {},
+	"DC": {},
 }
 
 // splitAtTerminator splits args at a "--" that ends flag parsing.
@@ -176,26 +244,8 @@ func flagName(token string) (name string, inline bool) {
 	return name, false
 }
 
-func run(cfg config, stdin io.Reader, stdout io.Writer) error {
-	return runService(cfg, newService(), stdin, stdout)
-}
-
 func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) error {
-	zip := strings.TrimSpace(cfg.zip)
-
-	var err error
-	if zip == "" {
-		// A tool calling -json cannot answer a prompt. Missing ZIP is an error.
-		if cfg.json {
-			return opErr(errMissingZIP, "", "", "ZIP is required", nil)
-		}
-		fmt.Fprint(os.Stderr, "Enter a US ZIP code: ")
-		zip, err = readZIP(stdin)
-		if err != nil {
-			return err
-		}
-	}
-	zip, err = normalizeZIP(zip)
+	loc, err := locationFrom(cfg, stdin)
 	if err != nil {
 		return err
 	}
@@ -205,38 +255,42 @@ func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) err
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	lat, lon, display, err := svc.geocode(ctx, zip)
+	lat, lon, display, err := svc.geocode(ctx, loc)
 	if err != nil {
-		return withInput(zip, err)
+		return withInput(loc.label(), err)
 	}
 	meta, err := svc.points(ctx, lat, lon)
 	if err != nil {
-		return withInput(zip, err)
+		return withInput(loc.label(), err)
 	}
 	name := meta.name
 	if name == "" {
 		name = display
 	}
 	if name == "" {
-		name = "ZIP " + zip
+		if loc.zip != "" {
+			name = "ZIP " + loc.zip
+		} else {
+			name = loc.label()
+		}
 	}
 
 	mode := "daily"
 	forecastURL := meta.forecast
 	if cfg.hourly {
 		if meta.hourly == "" {
-			return opErr(errNWSPointsFailed, serviceNWS, zip, fmt.Sprintf("points %s,%s: response missing hourly forecast URL", lat, lon), nil)
+			return opErr(errNWSPointsFailed, serviceNWS, loc.label(), fmt.Sprintf("points %s,%s: response missing hourly forecast URL", lat, lon), nil)
 		}
 		forecastURL = meta.hourly
 		mode = "hourly"
 	}
 	periods, err := svc.forecast(ctx, forecastURL)
 	if err != nil {
-		return withInput(zip, err)
+		return withInput(loc.label(), err)
 	}
 	alerts, err := svc.alerts(ctx, lat, lon)
 	if err != nil {
-		return withInput(zip, err)
+		return withInput(loc.label(), err)
 	}
 
 	rep := Report{
@@ -252,6 +306,32 @@ func runService(cfg config, svc *service, stdin io.Reader, stdout io.Writer) err
 	}
 	writeReport(stdout, rep)
 	return nil
+}
+
+// locationFrom turns the command line into a ZIP or a city and state.
+// City and state were already checked in parseArgs. With neither, gowx
+// still asks for a ZIP, except -json, which cannot answer a prompt.
+func locationFrom(cfg config, stdin io.Reader) (location, error) {
+	if cfg.city != "" || cfg.state != "" {
+		return location{city: cfg.city, state: cfg.state}, nil
+	}
+	zip := strings.TrimSpace(cfg.zip)
+	var err error
+	if zip == "" {
+		if cfg.json {
+			return location{}, opErr(errMissingZIP, "", "", "ZIP is required", nil)
+		}
+		fmt.Fprint(os.Stderr, "Enter a US ZIP code: ")
+		zip, err = readZIP(stdin)
+		if err != nil {
+			return location{}, err
+		}
+	}
+	zip, err = normalizeZIP(zip)
+	if err != nil {
+		return location{}, err
+	}
+	return location{zip: zip}, nil
 }
 
 // normalizeZIP accepts 50583 and 50583-1234. Nominatim's postalcode
