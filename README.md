@@ -1,6 +1,6 @@
 # gowx
 
-gowx prints the National Weather Service forecast for a US ZIP code.
+gowx prints the National Weather Service forecast for a US ZIP code, or for a city and state.
 
 ## Usage
 
@@ -13,17 +13,22 @@ go run . -hourly 50583
 go run . 50583 -hourly
 go run . -json 50583
 go run . 50583 -json
+go run . -city "Sac City" -state IA
+go run . -city "Sac City" -state IA -json
+go run . -json -hourly -city Springfield -state MO
 ```
 
-With no ZIP, gowx asks for one. Press Ctrl-C to cancel a request that is still running.
+With no ZIP and no city, gowx asks for a ZIP. Press Ctrl-C to cancel a request that is still running.
+
+`-city` and `-state` must be passed together. `-state` is a 2-letter code (or `DC`), and it is not case-sensitive: `ia` and `IA` are the same. A full name such as `Iowa` is rejected. Those two flags cannot be combined with a ZIP, whether the ZIP is positional (`50583`) or passed with `-zip`.
 
 Flags can come before or after the ZIP, so `50583 -hourly` and `-hourly 50583` do the same thing. `--` stops flag parsing; anything after it is a plain argument.
 
 `-hourly` prints the hourly forecast instead of the daily summary. It is off by default. Each hour is one line: time, temperature, wind, and the short forecast. The hourly feed usually leaves `name` blank, so gowx labels the row with the start time (`Thu 11 AM`).
 
-`-json` prints that same forecast as one JSON object on stdout. `50583 -json` and `-json -hourly 50583` both work. With `-json`, gowx does not ask for a ZIP. A missing ZIP, or any other failure, is one object on stdout and exit code 1. Text mode is unchanged: it still asks for a ZIP, and its errors still go to stderr as `gowx: ...`.
+`-json` prints that same forecast as one JSON object on stdout. `50583 -json` and `-json -hourly 50583` both work, and so does `-city "Sac City" -state IA -json`. With `-json`, gowx does not ask for a ZIP. A missing ZIP, a city without a state, a bad state code, or any other failure, is one object on stdout and exit code 1. The `-json` flag is read with the rest of the flags before those rules are checked, so `-city "Sac City" -json` (no `-state`) is still a JSON error. Text mode is unchanged: it still asks for a ZIP, and its errors still go to stderr as `gowx: ...`.
 
-The error object has a stable `code` a chatbot can branch on, the full `message`, a short `hint` to relay, and `retryable`. `input` is the ZIP that was given, when there is one. `httpStatus` and `service` (`nominatim` or `nws`) appear only when an upstream call failed. Timeouts, HTTP 429, and HTTP 5xx set `retryable` to true.
+The error object has a stable `code` a chatbot can branch on, the full `message`, a short `hint` to relay, and `retryable`. `input` is the ZIP, or the city and state, that was given, when there is one. `httpStatus` and `service` (`nominatim` or `nws`) appear only when an upstream call failed. Timeouts, HTTP 429, and HTTP 5xx set `retryable` to true.
 
 ```json
 {
@@ -37,7 +42,35 @@ The error object has a stable `code` a chatbot can branch on, the full `message`
 }
 ```
 
-Codes: `invalid_args`, `invalid_zip`, `missing_zip`, `geocode_not_found`, `geocode_failed`, `nws_points_failed`, `nws_forecast_failed`, `nws_alerts_failed`, `timeout`, `canceled`, `internal`.
+Some ZIP centroids fall in the water. ZIP 99762 (Nome) is one. NWS then returns HTTP 404 with the title `Marine Forecast Not Supported`. gowx does not fetch a marine forecast. It reports that there is no land forecast for that point and suggests `-city` and `-state`, which resolve the town instead of the ZIP centroid. The `-json` code for that case is `marine_forecast`.
+
+Codes: `invalid_args`, `invalid_zip`, `missing_zip`, `geocode_not_found`, `geocode_failed`, `nws_points_failed`, `nws_forecast_failed`, `marine_forecast`, `nws_alerts_failed`, `timeout`, `canceled`, `internal`.
+
+## Calling gowx from ollama-door
+
+[ollama-door](https://github.com/e14tech/ollama-door) runs a tool as an argv list and replaces `{param}` with the model's argument. A city lookup:
+
+```json
+{
+  "name": "get_weather",
+  "description": "Weather for a US city and state",
+  "params": {
+    "city": "City name",
+    "state": "2-letter state code"
+  },
+  "command": ["/usr/local/bin/gowx", "-city", "{city}", "-state", "{state}", "-json"],
+  "timeout": "15s",
+  "status": "Checking the weather..."
+}
+```
+
+Go's flag package always consumes the next argument as a string flag's value. `{city}` is the value of `-city` even when that text starts with `-`, so the value cannot turn another flag on or off. `-city -hourly -state IA` looks up a city named `-hourly`. It does not enable `-hourly`.
+
+A positional ZIP is different. `gowx -json {zip}` treats a value such as `-hourly` as a flag. Put `--` before the ZIP so it stays an argument:
+
+```json
+"command": ["/usr/local/bin/gowx", "-json", "--", "{zip}"]
+```
 
 The object uses one Go struct for both views. Text is printed from the struct. JSON field names come from the struct tags:
 
@@ -86,7 +119,7 @@ The default view has three parts:
 
 Three HTTP calls, in order:
 
-1. **ZIP to latitude and longitude.** `GET https://nominatim.openstreetmap.org/search` with `postalcode`, `country` (`United States`), and `format=json`. The body is a JSON array. gowx uses the first hit and rounds the coordinates to 4 decimal places.
+1. **Place to latitude and longitude.** `GET https://nominatim.openstreetmap.org/search` with `country` (`United States`) and `format=json`. A ZIP also sends `postalcode`. A city sends `city` and `state` (the 2-letter code, such as `IA`) instead of `postalcode`. The body is a JSON array. gowx uses the first hit and rounds the coordinates to 4 decimal places. The name returned from that lookup is the hit's `display_name`. The printed place still prefers the city and state from the NWS points response when that response includes them.
 2. **Coordinates to forecast links.** `GET https://api.weather.gov/points/{lat},{lon}` returns `properties.forecast`, `properties.forecastHourly`, and the city and state.
 3. **Forecast and alerts.** gowx GETs the forecast URL from step 2 (or the hourly URL with `-hourly`) and `https://api.weather.gov/alerts/active?point={lat},{lon}`.
 

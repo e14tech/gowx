@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -213,6 +214,65 @@ func TestNWSJSON(t *testing.T) {
 	}
 	if alerts[0].Description != "Frost is expected." || alerts[0].Ends != "2026-11-20T08:00:00-06:00" {
 		t.Fatalf("alert details = %+v", alerts[0])
+	}
+}
+
+func TestForecastMarine404(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantIs  error
+		wantMsg string
+		exact   bool
+	}{
+		{
+			name:    "marine title",
+			body:    `{"title":"Marine Forecast Not Supported","status":404,"detail":"No land forecast is available for this marine location."}`,
+			wantIs:  errMarineForecast,
+			wantMsg: "no land forecast for that point; try -city and -state",
+			exact:   true,
+		},
+		{
+			name:    "other title",
+			body:    `{"title":"Not Found","status":404}`,
+			wantIs:  errNWSForecastFailed,
+			wantMsg: "HTTP 404",
+		},
+		{
+			name:    "plain text",
+			body:    "missing",
+			wantIs:  errNWSForecastFailed,
+			wantMsg: "HTTP 404",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			svc := newTestService(srv.URL, srv.URL)
+			svc.attempts = 1
+			_, err := svc.forecast(context.Background(), srv.URL+"/forecast")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if !errors.Is(err, tc.wantIs) {
+				t.Fatalf("errors.Is(%v) = false; err = %v", tc.wantIs, err)
+			}
+			if tc.exact {
+				if err.Error() != tc.wantMsg {
+					t.Fatalf("err = %q; want %q", err.Error(), tc.wantMsg)
+				}
+			} else if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("err = %q; want it to contain %q", err.Error(), tc.wantMsg)
+			}
+			if tc.exact && errors.Is(err, errNWSForecastFailed) {
+				t.Fatal("marine 404 should not also be a generic forecast failure")
+			}
+		})
 	}
 }
 

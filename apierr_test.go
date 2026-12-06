@@ -27,11 +27,11 @@ func TestClassifyError(t *testing.T) {
 		attempts:  1,
 		userAgent: "gowx-test",
 	}
-	_, _, _, canceledErr := canceledSvc.geocode(ctxCancel, "50583")
+	_, _, _, canceledErr := canceledSvc.geocode(ctxCancel, location{zip: "50583"})
 
 	ctxDeadline, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer stop()
-	_, _, _, deadlineErr := canceledSvc.geocode(ctxDeadline, "50583")
+	_, _, _, deadlineErr := canceledSvc.geocode(ctxDeadline, location{zip: "50583"})
 
 	timeoutSvc := &service{
 		client:    &http.Client{Transport: timeoutTransport{}},
@@ -39,7 +39,7 @@ func TestClassifyError(t *testing.T) {
 		attempts:  1,
 		userAgent: "gowx-test",
 	}
-	_, _, _, timeoutErr := timeoutSvc.geocode(context.Background(), "50583")
+	_, _, _, timeoutErr := timeoutSvc.geocode(context.Background(), location{zip: "50583"})
 
 	tests := []struct {
 		name string
@@ -87,7 +87,7 @@ func TestClassifyError(t *testing.T) {
 			err:  opErr(errGeocodeNotFound, serviceNominatim, "00000", "no location for ZIP 00000", nil),
 			want: errorInfo{
 				Code: codeGeocodeNotFound, Service: serviceNominatim, Input: "00000",
-				Hint: "Ask for a different US ZIP code.",
+				Hint: "Ask for a different US ZIP, or a city and state.",
 			},
 			omit: []string{"httpStatus"},
 		},
@@ -121,6 +121,16 @@ func TestClassifyError(t *testing.T) {
 				HTTPStatus: 404, Hint: hintFor(codeNWSAlertsFailed, false),
 			},
 			omit: []string{},
+		},
+		{
+			name: "marine forecast 404",
+			err: opErr(errMarineForecast, serviceNWS, "99762",
+				"no land forecast for that point; try -city and -state",
+				&statusError{status: 404, title: "Marine Forecast Not Supported", body: `{"title":"Marine Forecast Not Supported"}`}),
+			want: errorInfo{
+				Code: codeMarineForecast, Service: serviceNWS, Input: "99762",
+				HTTPStatus: 404, Hint: hintFor(codeMarineForecast, false),
+			},
 		},
 		{
 			name: "geocode 429",
@@ -227,7 +237,7 @@ func TestClassifyHTTPErrors(t *testing.T) {
 		},
 		{
 			name: "geocode empty", status: 200, payload: "[]", call: "geocode",
-			want: errorInfo{Code: codeGeocodeNotFound, Service: serviceNominatim, Input: "50583", Hint: "Ask for a different US ZIP code."},
+			want: errorInfo{Code: codeGeocodeNotFound, Service: serviceNominatim, Input: "50583", Hint: "Ask for a different US ZIP, or a city and state."},
 		},
 		{
 			name: "points 502", status: 502, call: "points",
@@ -264,7 +274,7 @@ func TestClassifyHTTPErrors(t *testing.T) {
 			var err error
 			switch tc.call {
 			case "geocode":
-				_, _, _, err = svc.geocode(ctx, "50583")
+				_, _, _, err = svc.geocode(ctx, location{zip: "50583"})
 			case "points":
 				_, err = svc.points(ctx, "42.4171", "-94.9960")
 			case "forecast":

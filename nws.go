@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 )
@@ -110,9 +112,22 @@ func (s *service) forecast(ctx context.Context, forecastURL string) ([]period, e
 	// /points already returned the full forecast URL. Request it as-is.
 	var resp forecastResponse
 	if err := s.getJSON(ctx, forecastURL, true, &resp); err != nil {
+		// A ZIP centroid can fall in the water. NWS then answers 404 with
+		// this title. There is no marine forecast to request; say so and
+		// point at -city/-state, which lands on the town instead.
+		if marineNotSupported(err) {
+			return nil, opErr(errMarineForecast, serviceNWS, "", "no land forecast for that point; try -city and -state", err)
+		}
 		return nil, opErr(errNWSForecastFailed, serviceNWS, "", fmt.Sprintf("forecast: %s", err.Error()), err)
 	}
 	return resp.Properties.Periods, nil
+}
+
+// marineNotSupported reports the NWS 404 titled "Marine Forecast Not Supported".
+// Any other status, and a 404 with a different title, stays a normal forecast error.
+func marineNotSupported(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.status == http.StatusNotFound && se.title == "Marine Forecast Not Supported"
 }
 
 func (s *service) alerts(ctx context.Context, lat, lon string) ([]alert, error) {
