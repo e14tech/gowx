@@ -1,25 +1,15 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 	"time"
+
+	"github.com/e14tech/gowx/v2/internal/forecast"
 )
 
-// Report is one forecast. The text view and -json both use this value.
-// The json tags are the field names in the JSON object.
-type Report struct {
-	Location string   `json:"location"`
-	Lat      string   `json:"lat"`
-	Lon      string   `json:"lon"`
-	Mode     string   `json:"mode"`
-	Periods  []period `json:"periods"`
-	Alerts   []alert  `json:"alerts"`
-}
-
-func writeReport(w io.Writer, rep Report) {
+func writeReport(w io.Writer, rep forecast.Report) {
 	fmt.Fprintf(w, "%s (%s, %s)\n\n", rep.Location, rep.Lat, rep.Lon)
 	if rep.Mode == "hourly" {
 		writeHourly(w, rep.Periods)
@@ -30,23 +20,17 @@ func writeReport(w io.Writer, rep Report) {
 	writeAlerts(w, rep.Alerts)
 }
 
-// writeJSON writes rep as one JSON object. Nil slices become empty arrays
-// so a tool always sees "periods" and "alerts", not null.
-func writeJSON(w io.Writer, rep Report) error {
-	if rep.Periods == nil {
-		rep.Periods = []period{}
-	}
-	if rep.Alerts == nil {
-		rep.Alerts = []alert{}
-	}
-	return json.NewEncoder(w).Encode(rep)
+type daySummary struct {
+	name    string
+	high    int
+	low     int
+	hasLow  bool
+	unit    string
+	lowUnit string
+	short   string
 }
 
-// writeDaily prints the current period in full, then up to 7 compact days.
-// The first period is "today": a daytime high, or tonight's low when the
-// forecast starts after dark. The compact lines still pair each daytime
-// high with the following night's low, so today's overnight low is visible.
-func writeDaily(w io.Writer, periods []period) {
+func writeDaily(w io.Writer, periods []forecast.Period) {
 	if len(periods) == 0 {
 		fmt.Fprintln(w, "No forecast periods returned.")
 		return
@@ -77,7 +61,7 @@ func writeDaily(w io.Writer, periods []period) {
 	}
 }
 
-func writeHourly(w io.Writer, periods []period) {
+func writeHourly(w io.Writer, periods []forecast.Period) {
 	fmt.Fprintln(w, "HOURLY")
 	if len(periods) == 0 {
 		fmt.Fprintln(w, "No forecast periods returned.")
@@ -88,9 +72,7 @@ func writeHourly(w io.Writer, periods []period) {
 	}
 }
 
-// periodLabel is the name NWS gave the period ("Today", "Tonight").
-// Hourly rows often have an empty name, so fall back to the start time.
-func periodLabel(p period) string {
+func periodLabel(p forecast.Period) string {
 	if strings.TrimSpace(p.Name) != "" {
 		return p.Name
 	}
@@ -104,7 +86,7 @@ func periodLabel(p period) string {
 	return t.Format("Mon 3 PM")
 }
 
-func writeAlerts(w io.Writer, alerts []alert) {
+func writeAlerts(w io.Writer, alerts []forecast.Alert) {
 	fmt.Fprintln(w, "ALERTS")
 	if len(alerts) == 0 {
 		fmt.Fprintln(w, "none")
@@ -122,10 +104,48 @@ func writeAlerts(w io.Writer, alerts []alert) {
 	}
 }
 
-func windText(p period) string {
+func windText(p forecast.Period) string {
 	w := strings.TrimSpace(p.WindSpeed + " " + p.WindDirection)
 	if w == "" {
 		return "n/a"
 	}
 	return w
+}
+
+func pairDays(periods []forecast.Period) []daySummary {
+	const maxDays = 7
+	days := make([]daySummary, 0, maxDays)
+	for i := 0; i < len(periods) && len(days) < maxDays; {
+		p := periods[i]
+		if !p.IsDaytime {
+			i++
+			continue
+		}
+		d := daySummary{
+			name:  p.Name,
+			high:  p.Temperature,
+			unit:  p.TemperatureUnit,
+			short: p.ShortForecast,
+		}
+		i++
+		if i < len(periods) && !periods[i].IsDaytime {
+			d.low = periods[i].Temperature
+			d.lowUnit = periods[i].TemperatureUnit
+			d.hasLow = true
+			i++
+		}
+		days = append(days, d)
+	}
+	return days
+}
+
+func writeList(w io.Writer, providers []InstalledProvider) {
+	if len(providers) == 0 {
+		fmt.Fprintln(w, "No wx-<cc> providers found on PATH.")
+		return
+	}
+	fmt.Fprintln(w, "Installed providers:")
+	for _, p := range providers {
+		fmt.Fprintf(w, "  %s  %s  %s\n", p.Code, p.Name, p.Path)
+	}
 }

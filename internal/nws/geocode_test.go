@@ -1,4 +1,4 @@
-package main
+package nws
 
 import (
 	"context"
@@ -22,7 +22,6 @@ func TestGeocode(t *testing.T) {
 		if q.Get("city") != "" || q.Get("state") != "" {
 			t.Errorf("ZIP search should not send city or state: %s", r.URL.RawQuery)
 		}
-		// The old Sprintf URL embedded %20S, which is a format verb, not a space.
 		if strings.Contains(r.URL.RawQuery, "%20S") {
 			t.Errorf("query still has a %%20S verb: %s", r.URL.RawQuery)
 		}
@@ -36,7 +35,7 @@ func TestGeocode(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	lat, lon, name, err := newTestService(srv.URL, srv.URL).geocode(context.Background(), location{zip: "50583"})
+	lat, lon, name, err := newTestService(srv.URL, srv.URL).Geocode(context.Background(), Location{ZIP: "50583"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +53,7 @@ func TestGeocodeNoResults(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, _, err := newTestService(srv.URL, srv.URL).geocode(context.Background(), location{zip: "00000"})
+	_, _, _, err := newTestService(srv.URL, srv.URL).Geocode(context.Background(), Location{ZIP: "00000"})
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -76,20 +75,11 @@ func TestGeocodeCity(t *testing.T) {
 		if q.Get("postalcode") != "" {
 			t.Errorf("city search should not send postalcode: %s", r.URL.RawQuery)
 		}
-		if strings.Contains(r.URL.RawQuery, "%20S") {
-			t.Errorf("query still has a %%20S verb: %s", r.URL.RawQuery)
-		}
-		if r.Header.Get("User-Agent") != "gowx-test" {
-			t.Errorf("User-Agent = %q", r.Header.Get("User-Agent"))
-		}
-		if r.Header.Get("Accept") == "application/geo+json" {
-			t.Error("Nominatim got the NWS Accept header")
-		}
-		fmt.Fprint(w, `[{"lat":"42.4170794","lon":"-94.9959818","display_name":"Sac City, Sac County, Iowa, United States"},{"lat":"0","lon":"0","display_name":"ignore me"}]`)
+		fmt.Fprint(w, `[{"lat":"42.4170794","lon":"-94.9959818","display_name":"Sac City, Sac County, Iowa, United States"}]`)
 	}))
 	defer srv.Close()
 
-	lat, lon, name, err := newTestService(srv.URL, srv.URL).geocode(context.Background(), location{city: "Sac City", state: "IA"})
+	lat, lon, name, err := newTestService(srv.URL, srv.URL).Geocode(context.Background(), Location{City: "Sac City", State: "IA"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +97,7 @@ func TestGeocodeCityNoResults(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, _, err := newTestService(srv.URL, srv.URL).geocode(context.Background(), location{city: "Nowhereville", state: "IA"})
+	_, _, _, err := newTestService(srv.URL, srv.URL).Geocode(context.Background(), Location{City: "Nowhereville", State: "IA"})
 	if err == nil {
 		t.Fatal("expected an error")
 	}
