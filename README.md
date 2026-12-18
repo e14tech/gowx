@@ -34,7 +34,7 @@ gowx -country us -city "Sac City" -state IA -json
 gowx -country us -json -hourly -city Springfield -state MO
 ```
 
-`gowx -list` prints every `wx-<cc>` provider found on `PATH`. Names such as `wx-config` are ignored.
+`gowx -list` prints every `wx-<cc>` provider found on `PATH`. Names such as `wx-config` are ignored. On Windows, a provider may be installed as `wx-us.exe` (or another `PATHEXT` suffix) and is listed as `wx-us`.
 
 With no location, text mode asks for one. For `-country us` the prompt is `Enter a US ZIP code:`. `-json` does not prompt; the provider returns a structured error.
 

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/e14tech/gowx/v2/internal/cliargs"
@@ -164,9 +165,24 @@ func lookPath(bin, pathEnv string) (string, error) {
 	}
 	// Tests pass an isolated PATH. Search it the same way LookPath does,
 	// without mutating the process environment.
+	return lookPathIn(bin, pathEnv, runtime.GOOS, os.Getenv("PATHEXT"))
+}
+
+func lookPathIn(bin, pathEnv, goos, pathext string) (string, error) {
+	windows := goos == "windows"
+	var exts []string
+	if windows {
+		exts = windowsPathExts(pathext)
+	}
 	for _, dir := range filepath.SplitList(pathEnv) {
 		if dir == "" {
 			dir = "."
+		}
+		if windows {
+			if found, ok := lookWindows(dir, bin, exts); ok {
+				return found, nil
+			}
+			continue
 		}
 		candidate := filepath.Join(dir, bin)
 		if err := execAbs(candidate); err == nil {
@@ -174,6 +190,30 @@ func lookPath(bin, pathEnv string) (string, error) {
 		}
 	}
 	return "", exec.ErrNotFound
+}
+
+// lookWindows finds bin plus a PATHEXT suffix in dir. Matching is
+// case-insensitive so the same helper works on a Unix filesystem in tests.
+// Extensions are tried in PATHEXT order, matching exec.LookPath.
+func lookWindows(dir, bin string, exts []string) (string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	want := strings.ToLower(bin)
+	for _, ext := range exts {
+		target := want + ext
+		for _, e := range entries {
+			if strings.ToLower(e.Name()) != target {
+				continue
+			}
+			full := filepath.Join(dir, e.Name())
+			if isExecutable(full, e, true) {
+				return full, true
+			}
+		}
+	}
+	return "", false
 }
 
 func execAbs(path string) error {

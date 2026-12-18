@@ -9,6 +9,7 @@ The reference implementation is `wx-us` in this repository.
 - The provider executable is named `wx-<cc>`.
 - `<cc>` is exactly two lowercase ASCII letters `a-z` (ISO 3166-1 alpha-2 style), for example `wx-us` or `wx-de`.
 - `gowx -country us` looks up `wx-us` with a `PATH` search. Names such as `wx-config`, `wx-USA`, or `wx-usa` are not providers.
+- On Windows the file may use a `PATHEXT` suffix such as `wx-us.exe`. `gowx -list` still reports the provider as `wx-us`.
 
 ## Invocation
 
