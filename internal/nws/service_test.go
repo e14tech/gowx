@@ -1,4 +1,4 @@
-package main
+package nws
 
 import (
 	"context"
@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-func newTestService(nominatim, nws string) *service {
-	return &service{
-		client:    &http.Client{Timeout: 2 * time.Second},
-		nominatim: nominatim,
-		nws:       nws,
-		userAgent: "gowx-test",
-		attempts:  4,
-		baseWait:  time.Millisecond,
+func newTestService(nominatim, nwsURL string) *Service {
+	return &Service{
+		Client:    &http.Client{Timeout: 2 * time.Second},
+		Nominatim: nominatim,
+		NWS:       nwsURL,
+		UserAgent: "gowx-test",
+		Attempts:  4,
+		BaseWait:  time.Millisecond,
 	}
 }
 
@@ -40,7 +40,7 @@ func TestGetJSONRetries500Then200(t *testing.T) {
 	var dest struct {
 		OK bool `json:"ok"`
 	}
-	if err := svc.getJSON(context.Background(), srv.URL, false, &dest); err != nil {
+	if err := svc.GetJSON(context.Background(), srv.URL, false, &dest); err != nil {
 		t.Fatal(err)
 	}
 	if !dest.OK {
@@ -61,7 +61,7 @@ func TestGetJSONDoesNotRetry400(t *testing.T) {
 
 	svc := newTestService(srv.URL, srv.URL)
 	var dest struct{}
-	err := svc.getJSON(context.Background(), srv.URL, false, &dest)
+	err := svc.GetJSON(context.Background(), srv.URL, false, &dest)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -78,28 +78,25 @@ func TestGetJSONHonorsCancelDuringBackoff(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// The first attempt returns quickly. The retry wait is long, so if
-	// getJSON ignores ctx it will still be sleeping when the test gives up.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
 	svc := newTestService(srv.URL, srv.URL)
-	svc.baseWait = 30 * time.Second
+	svc.BaseWait = 30 * time.Second
 
 	errc := make(chan error, 1)
 	go func() {
 		var dest struct{}
-		errc <- svc.getJSON(ctx, srv.URL, false, &dest)
+		errc <- svc.GetJSON(ctx, srv.URL, false, &dest)
 	}()
 
 	select {
 	case err := <-errc:
-		// %w is what makes this true. %v would drop the context error.
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want context deadline", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("getJSON did not return when ctx ended")
+		t.Fatal("GetJSON did not return when ctx ended")
 	}
 	if hits != 1 {
 		t.Fatalf("hits = %d, want 1", hits)
