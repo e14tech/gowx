@@ -17,7 +17,7 @@ import (
 
 func TestEndToEndWXUS(t *testing.T) {
 	dir := t.TempDir()
-	wxUS := filepath.Join(dir, "wx-us")
+	wxUS := filepath.Join(dir, hostProviderName("wx-us"))
 	buildPackage(t, "github.com/e14tech/gowx/v2/cmd/wx-us", wxUS)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

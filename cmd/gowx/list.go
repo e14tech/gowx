@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -37,9 +38,22 @@ func providerBinary(cc string) string {
 // ScanProviders walks PATH and returns executable files named wx- followed
 // by exactly two lowercase ASCII letters. Tools such as wx-config are ignored.
 // The first match for a name wins, the same rule exec.LookPath uses.
+// On Windows, names such as wx-us.exe are accepted when the extension is in
+// PATHEXT, and Code/Name are normalized to us / wx-us.
 func ScanProviders(pathEnv string) []InstalledProvider {
+	return scanProviders(pathEnv, runtime.GOOS, os.Getenv("PATHEXT"))
+}
+
+// scanProviders is ScanProviders with an explicit GOOS and PATHEXT so Windows
+// matching can be tested on Unix.
+func scanProviders(pathEnv, goos, pathext string) []InstalledProvider {
 	if pathEnv == "" {
 		pathEnv = os.Getenv("PATH")
+	}
+	windows := goos == "windows"
+	var exts []string
+	if windows {
+		exts = windowsPathExts(pathext)
 	}
 	seen := map[string]struct{}{}
 	var out []InstalledProvider
@@ -52,16 +66,15 @@ func ScanProviders(pathEnv string) []InstalledProvider {
 			continue
 		}
 		for _, e := range entries {
-			name := e.Name()
-			code, ok := providerCode(name)
+			code, name, ok := providerName(e.Name(), windows, exts)
 			if !ok {
 				continue
 			}
 			if _, dup := seen[name]; dup {
 				continue
 			}
-			full := filepath.Join(dir, name)
-			if !isExecutable(full, e) {
+			full := filepath.Join(dir, e.Name())
+			if !isExecutable(full, e, windows) {
 				continue
 			}
 			seen[name] = struct{}{}
@@ -70,6 +83,29 @@ func ScanProviders(pathEnv string) []InstalledProvider {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func providerName(filename string, windows bool, exts []string) (code, name string, ok bool) {
+	if windows {
+		base, matched := stripWindowsExt(filename, exts)
+		if !matched {
+			return "", "", false
+		}
+		lower := strings.ToLower(base)
+		if !strings.HasPrefix(lower, "wx-") {
+			return "", "", false
+		}
+		code = lower[len("wx-"):]
+		if !ValidCountryCode(code) {
+			return "", "", false
+		}
+		return code, "wx-" + code, true
+	}
+	code, ok = providerCode(filename)
+	if !ok {
+		return "", "", false
+	}
+	return code, filename, true
 }
 
 func providerCode(name string) (string, bool) {
@@ -83,7 +119,40 @@ func providerCode(name string) (string, bool) {
 	return code, true
 }
 
-func isExecutable(path string, e os.DirEntry) bool {
+func stripWindowsExt(filename string, exts []string) (string, bool) {
+	lower := strings.ToLower(filename)
+	for _, ext := range exts {
+		if strings.HasSuffix(lower, ext) && len(filename) > len(ext) {
+			return filename[:len(filename)-len(ext)], true
+		}
+	}
+	return "", false
+}
+
+// windowsPathExts parses PATHEXT the same way exec.LookPath does.
+// An unset or empty PATHEXT defaults to .com, .exe, .bat, and .cmd.
+func windowsPathExts(pathext string) []string {
+	if pathext == "" {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
+	var exts []string
+	for _, e := range strings.Split(pathext, ";") {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
+		if e[0] != '.' {
+			e = "." + e
+		}
+		exts = append(exts, e)
+	}
+	if len(exts) == 0 {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
+	return exts
+}
+
+func isExecutable(path string, e os.DirEntry, windows bool) bool {
 	info, err := e.Info()
 	if err != nil {
 		info, err = os.Stat(path)
@@ -93,6 +162,10 @@ func isExecutable(path string, e os.DirEntry) bool {
 	}
 	if info.IsDir() {
 		return false
+	}
+	if windows {
+		// A regular file whose extension is in PATHEXT is treated as executable.
+		return true
 	}
 	return info.Mode()&0o111 != 0
 }

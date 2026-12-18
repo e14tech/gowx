@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [2.0.1] - 2026-12-18
+
+- `gowx -list` and missing-provider errors find Windows providers such as `wx-us.exe` (and `.cmd` / `.bat`) using `PATHEXT`. A matching Windows file is treated as executable.
+- Custom-`PATH` lookup also resolves those Windows extensions, matching `exec.LookPath`.
+
 ## [2.0.0] - 2026-12-18
 
 - Breaking: `gowx` is a provider front-end. `-country <cc>` is required; there is no US default.

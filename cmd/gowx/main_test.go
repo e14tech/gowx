@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -98,8 +99,10 @@ func TestScanProvidersIgnoresWxConfig(t *testing.T) {
 	writeExec(t, dir, "wx-USA")
 	writeExec(t, dir, "wx-u")
 	writeExec(t, dir, "wx-usa")
-	writeFile(t, dir, "wx-fr", 0o644) // not executable
-	if err := os.Mkdir(filepath.Join(dir, "wx-gb"), 0o755); err != nil {
+	if runtime.GOOS != "windows" {
+		writeFile(t, dir, "wx-fr", 0o644) // not executable on Unix
+	}
+	if err := os.Mkdir(filepath.Join(dir, hostProviderName("wx-gb")), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -371,9 +374,125 @@ func TestExecProviderSuccessAndErrors(t *testing.T) {
 	})
 }
 
+func TestScanProvidersWindows(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "wx-us.exe", 0o644)
+	writeFile(t, dir, "WX-DE.CMD", 0o644)
+	writeFile(t, dir, "wx-config.exe", 0o644)
+	writeFile(t, dir, "wx-us.txt", 0o644)
+	writeFile(t, dir, "wx-fr", 0o644)
+	writeFile(t, dir, "wx-USA.exe", 0o644)
+	if err := os.Mkdir(filepath.Join(dir, "wx-gb.exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got := scanProviders(dir, "windows", "")
+	if len(got) != 2 {
+		t.Fatalf("got %#v, want wx-de and wx-us", got)
+	}
+	if got[0].Name != "wx-de" || got[0].Code != "de" {
+		t.Fatalf("first = %+v, want code de name wx-de", got[0])
+	}
+	if got[1].Name != "wx-us" || got[1].Code != "us" {
+		t.Fatalf("second = %+v, want code us name wx-us", got[1])
+	}
+	if got[0].Path != filepath.Join(dir, "WX-DE.CMD") {
+		t.Fatalf("wx-de path = %q", got[0].Path)
+	}
+	if got[1].Path != filepath.Join(dir, "wx-us.exe") {
+		t.Fatalf("wx-us path = %q", got[1].Path)
+	}
+}
+
+func TestScanProvidersWindowsDedupPATH(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+	writeFile(t, first, "wx-us.exe", 0o644)
+	writeFile(t, second, "WX-US.CMD", 0o644)
+	writeFile(t, second, "wx-de.exe", 0o644)
+
+	pathEnv := first + string(os.PathListSeparator) + second
+	got := scanProviders(pathEnv, "windows", "")
+	if len(got) != 2 {
+		t.Fatalf("got %#v, want wx-de and wx-us", got)
+	}
+	if got[0].Name != "wx-de" || got[1].Name != "wx-us" {
+		t.Fatalf("sorted names = %s, %s", got[0].Name, got[1].Name)
+	}
+	if got[1].Path != filepath.Join(first, "wx-us.exe") {
+		t.Fatalf("first PATH match should win, got %q", got[1].Path)
+	}
+}
+
+func TestScanProvidersWindowsPATHEXT(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "wx-us.exe", 0o644)
+	writeFile(t, dir, "wx-de.cmd", 0o644)
+
+	got := scanProviders(dir, "windows", ".EXE")
+	if len(got) != 1 || got[0].Name != "wx-us" {
+		t.Fatalf("PATHEXT=.EXE got %#v, want only wx-us", got)
+	}
+
+	got = scanProviders(dir, "windows", "exe;cmd")
+	if len(got) != 2 {
+		t.Fatalf("PATHEXT without dots got %#v, want wx-de and wx-us", got)
+	}
+}
+
+func TestScanProvidersUnixIgnoresWindowsExt(t *testing.T) {
+	dir := t.TempDir()
+	writeExec(t, dir, "wx-us.exe")
+	got := scanProviders(dir, "linux", "")
+	if len(got) != 0 {
+		t.Fatalf("unix scan should ignore wx-us.exe, got %#v", got)
+	}
+}
+
+func TestLookPathWindowsExt(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "wx-us.exe", 0o644)
+	writeFile(t, dir, "WX-DE.CMD", 0o644)
+	writeFile(t, dir, "wx-fr.txt", 0o644)
+
+	got, err := lookPathIn("wx-us", dir, "windows", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(dir, "wx-us.exe") {
+		t.Fatalf("lookPathIn(wx-us) = %q", got)
+	}
+
+	got, err = lookPathIn("wx-de", dir, "windows", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(dir, "WX-DE.CMD") {
+		t.Fatalf("lookPathIn(wx-de) = %q", got)
+	}
+
+	if _, err := lookPathIn("wx-fr", dir, "windows", ""); err == nil {
+		t.Fatal("wx-fr.txt should not match PATHEXT")
+	}
+}
+
+func TestLookPathWindowsPrefersPATHEXTOrder(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "wx-us.cmd", 0o644)
+	writeFile(t, dir, "wx-us.exe", 0o644)
+
+	got, err := lookPathIn("wx-us", dir, "windows", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(dir, "wx-us.exe") {
+		t.Fatalf("LookPath PATHEXT order should prefer .exe over .cmd, got %q", got)
+	}
+}
+
 func TestEndToEndFakeProviderBinary(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "wx-us")
+	bin := filepath.Join(dir, hostProviderName("wx-us"))
 	buildSelfAs(t, bin)
 
 	t.Setenv("GOWX_TEST_PROVIDER", "1")
@@ -419,9 +538,16 @@ func buildSelfAs(t *testing.T, dest string) {
 	}
 }
 
+func hostProviderName(name string) string {
+	if runtime.GOOS == "windows" && filepath.Ext(name) == "" {
+		return name + ".exe"
+	}
+	return name
+}
+
 func writeExec(t *testing.T, dir, name string) {
 	t.Helper()
-	writeFile(t, dir, name, 0o755)
+	writeFile(t, dir, hostProviderName(name), 0o755)
 }
 
 func writeFile(t *testing.T, dir, name string, mode os.FileMode) {
